@@ -52,7 +52,7 @@ process run_converter {
         asn2fasta -nogenbank -i \${af} -prots-only -o tmpout/\${afb}.proteins.faa
     done
     ##echo 'D: ' \${found_afbs[@]}
-    cat `find tmpout -name *.gff -o -name all_unannot*.genomic.gff` > output/complete.genomic.gff
+    awk '!(/^##gff-version/ && n++)' `find tmpout -name *.gff -o -name all_unannot*.genomic.gff` > output/complete.genomic.gff
     cat `find tmpout -name *.gtf -o -name all_unannot*.genomic.gtf` > output/complete.genomic.gtf
     cat `find tmpout -name *.genomic.fna -o -name all_unannot*.genomic.fna` > output/complete.genomic.fna
     cat `find tmpout -name *.transcripts.fna -o -name all_unannot*.transcripts.fna` > output/complete.transcripts.fna
