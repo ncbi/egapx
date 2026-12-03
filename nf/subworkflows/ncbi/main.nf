@@ -153,7 +153,7 @@ workflow egapx {
             rnaseq_run_reports_out = rnaseq_short_plane.out.run_reports
             rnaseq_short_star_logs = rnaseq_short_plane.out.star_logs
             if (export_bam){
-                star_bam = rnaseq_short_plane.out.star_bam
+                star_bam = rnaseq_short_plane.out.star_bam.collect()
             }
         }
 
