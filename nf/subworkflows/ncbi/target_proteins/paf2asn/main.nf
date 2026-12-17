@@ -8,13 +8,13 @@ include { merge_params } from '../../utilities'
 workflow paf2asn {
     take:
         genome_asn_file   //path: genome asn file
-        proteins_asn_file //path: protein asn file
+        target_proteins_asn_file //path: protein asn file
         paf_file          //path: paf alignment file from miniprot
         parameters        //Map : extra parameter and parameter update
     main:
         default_params = ""
         effective_params = merge_params(default_params, parameters, 'paf2asn')
-        run_paf2asn(genome_asn_file, proteins_asn_file, paf_file, effective_params)
+        run_paf2asn(genome_asn_file, target_proteins_asn_file, paf_file, effective_params)
 
     emit:
         asn_file = run_paf2asn.out.asn_file
@@ -27,7 +27,7 @@ process run_paf2asn {
     label 'small_mem'
     input:
         path genome,  stageAs: 'indexed/genome.asnt'
-        path proteins,  stageAs: 'indexed/proteins.asnt'
+        path target_proteins,  stageAs: 'indexed/proteins.asnt'
         path paf_file  // list of PAF files to convert
         val parameters
     output:
@@ -40,8 +40,7 @@ process run_paf2asn {
     mkdir -p tmp
     lds2_indexer -source indexed -db tmp/lds2_index
     echo "${paf_file.join('\n')}" > input.mft
-    paf2asn ${parameters} -lds2 tmp/lds2_index -nogenbank -input-manifest input.mft |
-        align_filter -u -nogenbank | # deduplicate - GP-40550
+    paf2asn ${parameters} -uniquify -lds2 tmp/lds2_index -nogenbank -input-manifest input.mft |
         cat > output/${asn_name}
     rm -rf tmp
     """

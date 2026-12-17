@@ -3,8 +3,6 @@ nextflow.enable.dsl=2
 
 include { merge_params } from '../../utilities'
 
-shrd_mft_name="blastdb.mft"    // this must be shared with tblastn_align
-
 workflow gc_makeblastdb {
     take:
         genome_asnb
@@ -13,7 +11,9 @@ workflow gc_makeblastdb {
         alternate_softmask
         parameters
     main:
-        blastdb = run_gc_makeblastdb(genome_asnb, seqids, gencoll_asn, alternate_softmask, "")
+        def shrd_mft_name = "blastdb.mft"    // this must be shared with tblastn_align
+        def mft_name = "output/${shrd_mft_name}"
+        blastdb = run_gc_makeblastdb(genome_asnb, seqids, gencoll_asn, alternate_softmask, mft_name, "")
     emit:
         blastdb = blastdb
 }
@@ -27,6 +27,7 @@ process run_gc_makeblastdb{
         path seqids
         path gencoll_asn
         path alternate_softmask
+        val mft_name
         val params
     output:
         path "output/*", emit: 'blastdb'   // this is not the output directory itself, it is the collection of files under output. 
@@ -38,7 +39,7 @@ process run_gc_makeblastdb{
     mkdir -p tmp/asncache
     prime_cache -cache tmp/asncache -ifmt asnb-seq-entry -i ${genome_asnb} -oseq-ids spids -split-sequences
     mkdir -p output
-    gc_makeblastdb -nogenbank -asn-cache tmp/asncache -gc-assembly $gencoll_asn -input $seqids -softmask-manifest softmask_data.mft -output-manifest output/$shrd_mft_name -output-path output -title 'BLASTdb created by EGAPx'
+    gc_makeblastdb -nogenbank -asn-cache tmp/asncache -gc-assembly $gencoll_asn -input $seqids -softmask-manifest softmask_data.mft -output-manifest $mft_name -output-path output -title 'BLASTdb created by EGAPx'
     rm -rf tmp
     """
     stub:

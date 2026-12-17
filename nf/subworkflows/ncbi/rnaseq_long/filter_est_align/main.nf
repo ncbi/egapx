@@ -12,7 +12,7 @@ workflow filter_est_align {
         parameters  // Map : extra parameter and parameter update
     main:
         String align_filter_params = merge_params('-ifmt seq-align -nogenbank', parameters, 'align_filter')
-        String align_sort_params = merge_params('-ifmt seq-align -nogenbank', parameters, 'align_sort')
+        String align_sort_params = merge_params('-ifmt seq-align -nogenbank -rnaseq-uniq', parameters, 'align_sort')
         align_filter(align_asn, align_filter_params)
         align_sort(align_filter.out, align_sort_params)
         gp_register_stats(align_filter.out, gencoll, 'filter_est_align')

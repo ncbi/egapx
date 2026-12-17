@@ -58,8 +58,8 @@ main:
         prime_cache.out.asn_cache,
         prime_cache.out.seqids,
         params.input.cmsearch.files,
-        batch_id=1..num_batches,
-        num_batches=num_batches
+        1..num_batches,
+        num_batches
     ) | collect
     
     gpx_qdump_and_annot_merge(prime_cache.out.asn_cache, cmsearch_results)

@@ -196,7 +196,7 @@ workflow dummy_checkpoint_source_cached {
         println("cache miss: ${checkpoint_dir} -> running source + save")
         dummy_checkpoint_source()
         checkpoint_save([dummy_checkpoint_source.out], [name: save_name, dir: checkpoint_dir])
-        restored = Checkpoint.normalizeOut(dummy_checkpoint_source.out)
+        restored = checkpoint_normalize_out(dummy_checkpoint_source.out)
     }
 
 
@@ -266,7 +266,7 @@ workflow complicated_dummy_checkpoint_source_cached {
         println("cache miss: ${checkpoint_dir} -> running source + save")
         complicated_dummy_checkpoint_source()
         checkpoint_save([complicated_dummy_checkpoint_source.out], [name: save_name, dir: checkpoint_dir])
-        restored = Checkpoint.normalizeOut(complicated_dummy_checkpoint_source.out)
+        restored = checkpoint_normalize_out(complicated_dummy_checkpoint_source.out)
     }
     
     //def rr = REPEATER(restored.many))

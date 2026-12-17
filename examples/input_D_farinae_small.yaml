@@ -12,3 +12,6 @@ cmsearch:
   enabled: false
 trnascan:
   enabled: false
+tasks:
+  bam_strandedness:
+    rnaseq_divide_by_strandedness: -percentage-threshold 70

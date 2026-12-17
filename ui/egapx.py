@@ -32,6 +32,7 @@ import ssl
 import urllib.parse
 import uuid
 import tempfile
+from importlib.metadata import distributions
 from html.parser import HTMLParser
 
 class SraMetadata(NamedTuple):
@@ -72,7 +73,7 @@ def safe_urlretrieve(url, filename):
 # Requires pip install -r requirements.txt
 import yaml
 
-software_version = "1.0.1"
+software_version = "1.1.0"
 DEFAULT_DATA_VERSION = "current_1"
 
 start_time = time.time()
@@ -123,8 +124,6 @@ SRA_DOWNLOAD_FOLDER = 'sra_dir'
 SRA_RUNS_FILE = 'runs.yaml'
 SRA_METADATA_FILE = 'metadata.yaml'
 SRA_QUERIES_FILE = 'queries.yaml'
-GENOME_DOWNLOAD_FOLDER = 'genomes'
-GENOME_RUNS_FILE = 'genome.yaml'
 
 # Soft limit for SRA queries, can be overridden by --force
 RNASEQ_QUERY_LIMIT = int(os.environ.get('EGAPX_RNASEQ_QUERY_LIMIT', '20'))
@@ -578,6 +577,21 @@ def repackage_inputs(run_inputs):
     return new_inputs
 
 
+def configure_busco(run_inputs):
+    """Resolve the BUSCO switch and discard unused lineage data paths."""
+    tasks = run_inputs.get('tasks', {})
+    if not isinstance(tasks, dict):
+        print("ERROR: 'tasks' must be a mapping")
+        return None
+    enabled = tasks.get('busco_enabled', True)
+    if not isinstance(enabled, bool):
+        print("ERROR: 'tasks.busco_enabled' must be true or false")
+        return None
+    if not enabled:
+        run_inputs['input'].pop('busco_lineage_download', None)
+    return enabled
+
+
 def _get_uri_scheme(value):
     if not isinstance(value, str):
         return ''
@@ -635,13 +649,37 @@ def _convert_nested_paths(value, key, strict, leaf_converter):
     return leaf_converter(value, key, strict)
 
 
+def _map_read_file_paths(value, *, convert_file_paths):
+    """Apply the supplied converter to read file paths, leaving identifiers unchanged."""
+    if not isinstance(value, list):
+        return convert_file_paths(value)
+
+    converted = []
+    for entry in value:
+        if (isinstance(entry, list) and len(entry) == 2
+                and isinstance(entry[0], str) and isinstance(entry[1], list)):
+            run_name, files = entry
+            converted.append([run_name, convert_file_paths(files)])
+        elif isinstance(entry, str) and is_sra(entry):
+            converted.append(entry)
+        else:
+            converted.append(convert_file_paths(entry))
+    return converted
+
+
 def _apply_path_converters(run_inputs, input_converter, output_converter):
     """Apply converters for known path-like keys in input and output sections."""
     input_root = run_inputs['input']
     for key in input_root:
         if key in path_inputs:
             strict = not key.endswith('reads')
-            input_root[key] = input_converter(input_root[key], key, strict)
+            if not strict:
+                input_root[key] = _map_read_file_paths(
+                    input_root[key],
+                    convert_file_paths=lambda paths: input_converter(paths, key, strict),
+                )
+            else:
+                input_root[key] = input_converter(input_root[key], key, strict)
 
     if 'output' in run_inputs:
         run_inputs['output'] = output_converter(run_inputs['output'], 'output', False)
@@ -887,32 +925,43 @@ def prepare_reads(run_inputs, force=False, **kw):
     """Reformat reads input to be in 'fromFilePairs' format expected by egapx, i.e. [sample_id, [read1, read2]]
     Generate reads metadata file with minimal information - paired/unpaired and valid for existing libraries"""
     for_download = kw.get('for_download', False)
-    res, msg, sras, nosra = True, '', list(), list()
+    res, msg = True, ''
+    has_short_reads = _has_reads_definition(run_inputs, 'reads') or _has_reads_definition(run_inputs, 'short_reads')
+    has_long_reads = _has_reads_definition(run_inputs, 'long_reads')
 
     # Process either legacy reads* keys OR short_reads* keys, but not both.
     # The validator disallows mixed definitions, and processing both would
     # re-handle the same short-read sets.
     if _has_reads_definition(run_inputs, 'reads'):
-        res1, msg1, sra1, nosra1 = prepare_reads_by_type(run_inputs, 'reads', 'short_reads', **kw)
+        res1, msg1, short_sras, short_nonsras = prepare_reads_by_type(run_inputs, 'reads', 'short_reads', **kw)
     else:
-        res1, msg1, sra1, nosra1 = prepare_reads_by_type(run_inputs, 'short_reads', None, **kw)
-    res, msg, sras, nosra = res & res1, msg + msg1, sras + sra1, nosra + nosra1
+        res1, msg1, short_sras, short_nonsras = prepare_reads_by_type(run_inputs, 'short_reads', None, **kw)
+    res, msg = res & res1, msg + msg1
 
-    res1, msg1, sra1, nosra1  = prepare_reads_by_type(run_inputs, 'long_reads', None, **kw)
-    res, msg, sras, nosra = res & res1, msg + msg1, sras + sra1, nosra + nosra1 
+    res1, msg1, long_sras, long_nonsras = prepare_reads_by_type(run_inputs, 'long_reads', None, **kw)
+    res, msg = res & res1, msg + msg1
 
-    sras = list(set(sras))
-    # print(f'sras 424:   {sras}') 
+    sras = list(set(short_sras + long_sras))
+    nonsras = short_nonsras + long_nonsras
 
-    if 'output' in run_inputs and run_inputs['output'] and os.path.exists(run_inputs['output']):    
+    if 'output' in run_inputs and run_inputs['output'] and os.path.exists(run_inputs['output']):
         outfile_path = Path(run_inputs['output'], 'sra_metadata.dat')
-        save_sra_metadata_file(outfile_path, sras, nosra)
-        run_inputs['input']['short_reads_metadata'] = str(outfile_path)
-        run_inputs['input']['long_reads_metadata'] = str(outfile_path)
+        save_sra_metadata_file(outfile_path, sras, nonsras)
+        if has_short_reads:
+            short_metadata_path = Path(run_inputs['output'], 'short_reads_metadata.dat')
+            save_sra_metadata_file(short_metadata_path, list(set(short_sras)), short_nonsras)
+            run_inputs['input']['short_reads_metadata'] = str(short_metadata_path)
+        if has_long_reads:
+            long_metadata_path = Path(run_inputs['output'], 'long_reads_metadata.dat')
+            save_sra_metadata_file(long_metadata_path, list(set(long_sras)), long_nonsras)
+            run_inputs['input']['long_reads_metadata'] = str(long_metadata_path)
 
     # if force:    
     #     return res, msg, sras, nosra
     ###for key in ['short_reads_query', 'long_reads_query']:
+    # Total SRA read count ("SRA read count" field) for short_reads runs resolved via sra_query(),
+    # used to scale -support-multiplier for rnaseq_collapse (short-read plane only).
+    short_reads_read_count = 0
     # Generate report on the reads, check that the number of SRA runs generated by queries is not too large
     for key in ['short_reads', 'long_reads']:
         if key in run_inputs['input']:
@@ -963,6 +1012,12 @@ def prepare_reads(run_inputs, force=False, **kw):
                     res = False
                 else:
                     msg += f"Detected {unpaired} single-end runs, {paired} paired-end runs for query '{key}'\n"
+                if key == 'short_reads':
+                    for rec in sra_runs:
+                        try:
+                            short_reads_read_count += int(rec.read_count)
+                        except (TypeError, ValueError):
+                            pass
                 if real_query and not for_download:
                     del run_inputs['input'][key + '_query']
                     run_inputs['input'][key + '_ids'] = sra_runs_ids
@@ -977,7 +1032,7 @@ def prepare_reads(run_inputs, force=False, **kw):
                     if not force:
                         msg += "  To ignore this warning and run anyway, use --force option\n"
                 
-    return res, msg
+    return res, msg, short_reads_read_count
 
 
 def is_sra(run_name):
@@ -1116,26 +1171,35 @@ def _generate_fake_metadata(prefixes: defaultdict[str, list[str]], sra_metadata_
     """
     not_sra = []
     error_msg = ''
+    # Canonical SRA-dump filename: SRR12345[_1|.1].fasta - accession, optional
+    # mate marker, single extension. Whole-name match so user files such as
+    # native_SRR12345_1.fasta are not silently reattributed to the SRA accession.
+    sra_dump_re = re.compile(r'([DES]RR[0-9]+)(?:[._][0-9]+)?\.[^.]+')
     for run_name, files in prefixes.items():
-        mos = [re.search(r'([DES]RR[0-9]+)', x) for x in files]
+        mos = [sra_dump_re.fullmatch(os.path.basename(x)) for x in files]
         srrs = list({mo.group(1) for mo in mos if mo})
         if len(srrs) > 1:
             error_msg += f"Error: Run set {run_name} has multiple run ids in read files: {srrs}\n"
             continue
-        run_name_resolved = srrs[0] if srrs else run_name
-        if is_sra(run_name_resolved):
-            paired = 'paired' if len(files) == 2 else 'unpaired'
-            if run_name_resolved in sra_metadata_map:
-                out_rec = list(sra_metadata_map[run_name_resolved])
-                if len(out_rec) == 13:
-                    out_rec.append('NA') # Insert 'NA' for bio_project
-                    out_rec.append('NA') # Insert 'NA' for scientific_name
-                    out_rec.append('0')  # Insert '0' for tax_id
-                    out_rec.append('NA') # Insert 'NA' for release_date
-            else:
-                out_rec = [run_name_resolved, 'NA', paired, '2', '2', 'NA', 'NA', 'NA', 'NA', 'NA', 'NA',
-                           'SAMN_' + run_name_resolved, '0', 'NA', 'NA', '0', 'NA']
-            not_sra.append(SraMetadata(*out_rec))
+        # Preserve the caller-supplied run name (the prefixes key); it is already
+        # derived from the file name when no explicit name was given, so a run id
+        # recovered from the file must not override an explicit name.
+        run_name_resolved = run_name
+        paired = 'paired' if len(files) == 2 else 'unpaired'
+        if is_sra(run_name_resolved) and run_name_resolved in sra_metadata_map:
+            out_rec = list(sra_metadata_map[run_name_resolved])
+            if len(out_rec) == 13:
+                out_rec.append('NA') # Insert 'NA' for bio_project
+                out_rec.append('NA') # Insert 'NA' for scientific_name
+                out_rec.append('0')  # Insert '0' for tax_id
+                out_rec.append('NA') # Insert 'NA' for release_date
+        else:
+            # Represent every user run in the metadata, keyed by its run name.
+            # Read/base counts are 0 placeholders; Nextflow index_reads patches
+            # in the real totals computed from the actual read files.
+            out_rec = [run_name_resolved, 'NA', paired, '0', '0', 'NA', 'NA', 'NA', 'NA', 'NA', 'NA',
+                       'SAMN_' + run_name_resolved, '0', 'NA', 'NA', '0', 'NA']
+        not_sra.append(SraMetadata(*out_rec))
     return not_sra, error_msg
 
 
@@ -2006,7 +2070,7 @@ def get_closest_hmm(taxid):
 def get_closest_ortho_ref_taxid(taxid):
     if not taxid:
         return 0
- 
+
     taxids_file = get_tax_file("ortholog_references", "taxid.list")
 
     taxids_list = []
@@ -2019,6 +2083,16 @@ def get_closest_ortho_ref_taxid(taxid):
             if len(parts) > 1:
                 l = map(lambda x: int(x) if x[-1] != ';' else int(x[:-1]), parts[1].split())
                 lineages.append((int(t), list(l)+[int(t)]))
+
+    # Equally close references resolve to the first one considered, so evaluate
+    # them as if taxid.list were sorted H. sapiens, D. melanogaster, A. thaliana,
+    # then the rest in ascending taxid order.
+    preference = {
+        int(ref_taxid): position
+        for position, ref_taxid in enumerate(
+            (TaxID.H_SAPIENS, TaxID.D_MELANOGASTER, TaxID.A_THALIANA))
+    }
+    lineages.sort(key=lambda item: (preference.get(item[0], len(preference)), item[0]))
 
     lineage, ranks = get_lineage_with_ranks(taxid)
     
@@ -2793,24 +2867,34 @@ def download_sra_runs(sra_runs_list, sra_dir, is_long_read=False):
     return 0
 
 def download_genome(cache_dir, filename):
-    """Download genome specified in the input file to local cache if it's a remote URL."""
+    """Download a remote genome to its URL-specific local cache path."""
     if not filename:
-        return
-    datadict = yaml.safe_load(open(filename, 'r'))
-    if not datadict or 'genome' not in datadict:
-        return
-    genome_path = datadict['genome']
-    if genome_path.startswith("ftp://") or genome_path.startswith("http://") or genome_path.startswith("https://"):
-        genome_dir =  os.path.join(cache_dir, GENOME_DOWNLOAD_FOLDER)
-        os.makedirs(genome_dir, exist_ok=True)
-        downloader = HttpsDownloader(verbosity=verbosity)
-        new_file_path = os.path.join(genome_dir, os.path.basename(genome_path))
-        downloader.download_file(genome_path, new_file_path)
-        genome_mft = os.path.join(genome_dir, GENOME_RUNS_FILE)
-        print(f"Downloaded genome to {new_file_path}, writing manifest to {genome_mft}")
-        with open(genome_mft, 'w') as f:
-            yaml.dump({'genome': new_file_path}, f)
-            f.flush()
+        return True
+    with open(filename, 'r') as source:
+        datadict = yaml.safe_load(source)
+    if not datadict:
+        return True
+    genome_path = repackage_inputs(datadict)['input'].get('genome')
+    scheme = _get_uri_scheme(genome_path)
+    if scheme in {'ftp', 'http', 'https', 's3'}:
+        new_file_path = _cache_target_for_url(genome_path, cache_dir)
+        os.makedirs(os.path.dirname(new_file_path), exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(new_file_path),
+                                         prefix='.genome-', delete=False) as temporary:
+            temporary_path = temporary.name
+        try:
+            plan = [{'source': genome_path, 'target': temporary_path, 'key': 'genome',
+                     'scheme': scheme, 'foreign': True}]
+            ok, message = stage_inputs_bulk(plan, verbosity=verbosity)
+            if not ok:
+                print(f"Failed to download genome: {message}")
+                return False
+            os.replace(temporary_path, new_file_path)
+        finally:
+            if os.path.exists(temporary_path):
+                os.unlink(temporary_path)
+        print(f"Downloaded genome to {new_file_path}")
+    return True
 
 
 def download_offline_data(args):
@@ -2848,7 +2932,8 @@ def download_offline_data(args):
         return 0
     os.makedirs(args.local_cache, exist_ok=True)
     download_egapx_data(args.local_cache, args.data_version, args.ftp)
-    download_genome(args.local_cache, args.filename)
+    if not download_genome(args.local_cache, args.filename):
+        return 1
     # Set the global cache directory so load_version_map can find the manifest
     global user_cache_dir
     user_cache_dir = args.local_cache
@@ -2857,10 +2942,13 @@ def download_offline_data(args):
     load_version_map(args.data_version)
     if args.filename:
         run_inputs = repackage_inputs(yaml.safe_load(open(args.filename, 'r')))
+        busco_enabled = configure_busco(run_inputs)
+        if busco_enabled is None:
+            return 1
         if args.output:
             run_inputs['output'] = args.output
         print(f"Downloading SRA")
-        res, reads_msg = prepare_reads(run_inputs, args.force, for_download=True)
+        res, reads_msg, _ = prepare_reads(run_inputs, args.force, for_download=True)
         if not res:
             print('return before downloads')
             print(reads_msg, end='')
@@ -2877,7 +2965,7 @@ def download_offline_data(args):
             sra_res = 1
 
         # Download BUSCO lineage if needed.
-        if not args.no_busco_download:
+        if busco_enabled and not args.no_busco_download:
             ensure_busco_lineage_for_inputs(args.local_cache, inputs)
         return sra_res
     return 0
@@ -3018,6 +3106,9 @@ def download_needed_data(args):
     user_cache_dir = args.local_cache
 
     run_inputs = repackage_inputs(yaml.safe_load(open(args.filename, 'r')))
+    busco_enabled = configure_busco(run_inputs)
+    if busco_enabled is None:
+        return 1
     if args.output:
         run_inputs['output'] = args.output
     if int(args.ortho_taxid) > 0:
@@ -3027,7 +3118,7 @@ def download_needed_data(args):
         return 1
 
     # Process reads and SRA in the same way as full download mode.
-    res, reads_msg = prepare_reads(run_inputs, args.force, for_download=True)
+    res, reads_msg, _ = prepare_reads(run_inputs, args.force, for_download=True)
     if not res:
         print(reads_msg, end='')
         return 1
@@ -3045,7 +3136,7 @@ def download_needed_data(args):
         sra_res = 1
 
     # Handle BUSCO exactly as in full download mode.
-    if not args.no_busco_download:
+    if busco_enabled and not args.no_busco_download:
         ensure_busco_lineage_for_inputs(args.local_cache, inputs)
 
     # Convert paths of processed config and cache remote sources into -lc.
@@ -3067,11 +3158,51 @@ def download_needed_data(args):
     return sra_res
 
 
+def save_run_provenance(nextflow_dir, input_file, command_line, environment):
+    """Save the original launcher inputs and its Python runtime environment."""
+    nextflow_dir = Path(nextflow_dir)
+    original_input = nextflow_dir / 'original_input.yaml'
+    source = Path(input_file)
+    if not original_input.exists() or not source.samefile(original_input):
+        shutil.copy2(source, original_input)
+
+    (nextflow_dir / 'command_line.txt').write_text(shlex.join(command_line) + '\n', encoding='utf-8')
+    runtime_environment = {
+        name: (
+            '[REDACTED]'
+            if re.search(r'SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|API_KEY|PRIVATE_KEY|ACCESS_KEY', name, re.IGNORECASE)
+            else value
+        )
+        for name, value in sorted(environment.items())
+        if name in ('PATH', 'VIRTUAL_ENV') or name.startswith(('PYTHON', 'CONDA', 'NXF', 'EGAPX'))
+    }
+    python_environment = {
+        'executable': sys.executable,
+        'version': sys.version,
+        'prefix': sys.prefix,
+        'base_prefix': sys.base_prefix,
+        'path': list(sys.path),
+        'packages': sorted(
+            [{'name': dist.metadata['Name'], 'version': dist.version} for dist in distributions()],
+            key=lambda package: (package['name'] or '', package['version']),
+        ),
+    }
+    for filename, snapshot in (
+        ('environment.json', runtime_environment),
+        ('python_environment.json', python_environment),
+    ):
+        with open(nextflow_dir / filename, 'w', encoding='utf-8') as f:
+            json.dump(snapshot, f, indent=2)
+            f.write('\n')
+
+
 def main(argv):
     "Main script for EGAPx"
     global verbosity
     # Parse command line
     args = parse_args(argv)
+    invocation_environment = os.environ.copy()
+    command_line = list(getattr(sys, 'orig_argv', sys.argv)) if argv == sys.argv else list(argv)
 
     if args.report_version:
         print(f"EGAPx {get_software_version()}")
@@ -3145,6 +3276,9 @@ def main(argv):
     # Read default task parameters into a dict
     task_params = yaml.safe_load(open(Path(script_directory) / 'assets' / 'default_task_params.yaml', 'r'))
     run_inputs = repackage_inputs(yaml.safe_load(open(args.filename, 'r')))
+    busco_enabled = configure_busco(run_inputs)
+    if busco_enabled is None:
+        return 1
 
     # Command line overrides manifest input
     if args.output:
@@ -3156,7 +3290,7 @@ def main(argv):
     if int(args.ortho_taxid) > 0:
         inputs['ortho'] = {'taxid': int(args.ortho_taxid)}
 
-    if args.busco_downloads:
+    if busco_enabled and args.busco_downloads:
         inputs['busco_lineage_download'] = args.busco_downloads
     
     if not expand_and_validate_params(run_inputs):
@@ -3191,59 +3325,69 @@ def main(argv):
         final_asn_params += f" -locus-tag-prefix {locus_tag_prefix}"
     task_params = merge_params(task_params, {'tasks': { 'final_asn_markup': {'final_asn': final_asn_params}}} )
 
-    if 'busco_lineage' in inputs:
-        busco_lineage = inputs['busco_lineage']
-    else:
-        busco_lineage = get_busco_lineage(inputs['taxid'])
-        inputs['busco_lineage'] = busco_lineage
-    if not busco_lineage:
-        # This should never happen, BUSCO lineages cover all taxids
-        print(f"BUSCO lineage not found for taxid {inputs['taxid']}")
-        return 1
-
     cache_dir = get_cache_dir()
-    if inputs.get('busco_lineage_download'):
-        ok, resolved_busco_dir, err = resolve_busco_lineage_download_path(inputs['busco_lineage_download'], busco_lineage)
-        if not ok:
-            print(f"ERROR: {err}")
-            return 1
-        inputs['busco_lineage_download'] = resolved_busco_dir
-        if args.verbosity >= VERBOSITY_VERBOSE:
-            print(f"Using BUSCO lineage from input path: {resolved_busco_dir}")
-    elif cache_dir:
-        busco_lineage_dir_name = os.path.join(cache_dir, 'busco_downloads', 'lineages', busco_lineage)
-        print(f"Checking for BUSCO lineage {busco_lineage} in cache at {busco_lineage_dir_name}")
-        if check_busco_lineage(cache_dir, busco_lineage):
-            inputs['busco_lineage_download'] = busco_lineage_dir_name
+    if busco_enabled:
+        if 'busco_lineage' in inputs:
+            busco_lineage = inputs['busco_lineage']
         else:
-            print(f"BUSCO lineage {busco_lineage} not found in {cache_dir} or the data is not valid. Please run")
-            print(f"  egapx.py -lc {cache_dir} -dl {args.filename}\nto download the lineage")
+            busco_lineage = get_busco_lineage(inputs['taxid'])
+            inputs['busco_lineage'] = busco_lineage
+        if not busco_lineage:
+            # This should never happen, BUSCO lineages cover all taxids
+            print(f"BUSCO lineage not found for taxid {inputs['taxid']}")
             return 1
 
-    if cache_dir:
-        genome_dir =  os.path.join(cache_dir, GENOME_DOWNLOAD_FOLDER)
-        genome_mft = os.path.join(genome_dir, GENOME_RUNS_FILE)
-        if os.path.isfile(genome_mft):
-            genome_data = yaml.safe_load(open(genome_mft, 'r'))
-            if genome_data and 'genome' in genome_data:
-                inputs['genome'] = genome_data['genome']
-                if args.verbosity >= VERBOSITY_VERBOSE:
-                    print(f"Using genome from cache: {genome_data['genome']}")
+        if inputs.get('busco_lineage_download'):
+            ok, resolved_busco_dir, err = resolve_busco_lineage_download_path(inputs['busco_lineage_download'], busco_lineage)
+            if not ok:
+                print(f"ERROR: {err}")
+                return 1
+            inputs['busco_lineage_download'] = resolved_busco_dir
+            if args.verbosity >= VERBOSITY_VERBOSE:
+                print(f"Using BUSCO lineage from input path: {resolved_busco_dir}")
+        elif cache_dir:
+            busco_lineage_dir_name = os.path.join(cache_dir, 'busco_downloads', 'lineages', busco_lineage)
+            print(f"Checking for BUSCO lineage {busco_lineage} in cache at {busco_lineage_dir_name}")
+            if check_busco_lineage(cache_dir, busco_lineage):
+                inputs['busco_lineage_download'] = busco_lineage_dir_name
+            else:
+                print(f"BUSCO lineage {busco_lineage} not found in {cache_dir} or the data is not valid. Please run")
+                print(f"  egapx.py -lc {cache_dir} -dl {args.filename}\nto download the lineage")
+                return 1
 
     # Create output directory if needed
     if 'output' in run_inputs and run_inputs['output']: 
         os.makedirs(os.path.join(run_inputs['output'], 'nextflow'), exist_ok=True)
         os.makedirs(os.path.join(run_inputs['output'], 'checkpoints'), exist_ok=True)
+        try:
+            save_run_provenance(
+                Path(run_inputs['output']) / 'nextflow',
+                args.filename,
+                command_line,
+                invocation_environment,
+            )
+        except OSError as e:
+            print(f"ERROR: Cannot save run provenance: {e}")
+            return 1
 
     # Enable/Disable saving per-plane checkpoints.
+    # TODO: make sure that if output is not specified, checkpoints_save cannot be True
+    # Should be checked after parameter merge
     run_inputs['input']['checkpoints_save'] = False
-    run_inputs['input']['checkpoints_dir'] = os.path.abspath(os.path.join(run_inputs['output'], 'checkpoints'))
+    if 'output' in run_inputs and run_inputs['output']: 
+        run_inputs['input']['checkpoints_dir'] = os.path.abspath(os.path.join(run_inputs['output'], 'checkpoints'))
 
     # Reformat reads into pairs in fromPairs format and add reads_metadata.tsv file
-    res, reads_msg = prepare_reads(run_inputs, args.force)
+    res, reads_msg, short_reads_read_count = prepare_reads(run_inputs, args.force)
     if not res:
         print(reads_msg, end='')
         return 1
+
+    # Scale -support-multiplier for rnaseq_collapse by the total SRA read count of the short reads,
+    # so the multiplier stays comfortably above the actual number of reads supporting an alignment.
+    # rnaseq_collapse requires -input-align-count whenever -support-multiplier is set, so pass both together.
+    if short_reads_read_count:
+        task_params = merge_params(task_params, {'tasks': { 'rnaseq_collapse': {'rnaseq_collapse': f"-input-align-count {short_reads_read_count} -support-multiplier {1000000000 + short_reads_read_count}"}}})
 
     # Convert inputs to absolute paths and stage foreign inputs.
     try:
@@ -3329,7 +3473,7 @@ def main(argv):
         nf_cmd += ["--git.branch", subprocess.check_output(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], text=True).strip()]
 
     #egapx_version =  get_software_version()
-    egapx_version = "1.0.1"
+    egapx_version = "1.1.0"
     nf_cmd += ["--egapx_version", egapx_version]
     # Write params file
     if output:

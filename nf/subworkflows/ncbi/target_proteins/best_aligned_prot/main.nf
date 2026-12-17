@@ -8,14 +8,14 @@ include { merge_params } from '../../utilities'
 workflow best_aligned_prot {
     take:
         genome_asn_file     //path: genome file
-        proteins_asn_file   //path: protein file
+        target_proteins_asn_file   //path: protein file
         alignment_asn_file  //path: alignment asn file from paf2asn
         gencoll_file        //path:
         parameters          // Map : extra parameter and parameter update
     main:
         default_params = ""
         effective_params = merge_params(default_params, parameters, 'best_placement')
-        run_best_aligned_prot(genome_asn_file, proteins_asn_file, alignment_asn_file, gencoll_file, effective_params)
+        run_best_aligned_prot(genome_asn_file, target_proteins_asn_file, alignment_asn_file, gencoll_file, effective_params)
 
     emit:
         asn_file = run_best_aligned_prot.out.asn_file
@@ -29,7 +29,7 @@ process run_best_aligned_prot {
     label 'small_mem'
     input:
         path genome, stageAs: 'indexed/genome.asnt'
-        path proteins,  stageAs: 'indexed/proteins.asnt'
+        path target_proteins,  stageAs: 'indexed/proteins.asnt'
         path alignment_asn_file // list of alignment files
         path gencoll_file
         val parameters

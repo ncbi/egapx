@@ -36,7 +36,7 @@ process gpx_qsubmit {
         val parameters
     output:
         path "job.*"
-        env lines_per_file
+        env 'lines_per_file'
     script:
         njobs=task.ext.split_jobs
     """
@@ -47,6 +47,7 @@ process gpx_qsubmit {
     gpx_qsubmit $parameters -ids-manifest seqids.mft -o jobs -nogenbank -asn-cache tmp/asncache/
     total_lines=\$(wc -l <jobs)
     (( lines_per_file = (\$total_lines + $njobs - 1) / $njobs ))
+    export lines_per_file
     echo total_lines=\$total_lines, lines_per_file=\$lines_per_file
     # split -l\$lines_per_file jobs job. -da 3
     # Use round robin to distribute jobs across nodes more evenly
@@ -66,6 +67,7 @@ process gpx_qsubmit {
     done
     split -nr/$njobs jobs job. -da 3
     lines_per_file=10
+    export lines_per_file
     """
 }
 

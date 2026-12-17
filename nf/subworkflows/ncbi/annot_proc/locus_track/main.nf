@@ -30,12 +30,13 @@ workflow locus_track {
     take:
         annotation 
         gencoll_asn
+        genome_asn
         lxr_data
         parameters  // Map : extra parameter and parameter update
     main:
         default_params = ""
         effective_params = merge_params(default_params, parameters, 'locus_track')
-        run_locus_track(annotation, gencoll_asn, lxr_data, default_params)
+        run_locus_track(annotation, gencoll_asn, genome_asn, lxr_data, default_params)
     emit:
         track_rpt = run_locus_track.out.track_rpt
 }
@@ -48,6 +49,7 @@ process run_locus_track {
     input:
         path annotation 
         path gencoll_asn
+        path genome_asn
         path lxr_data //, stageAs: 'lxr_tracking_data.txt'
         val parameters
     output:
@@ -55,12 +57,14 @@ process run_locus_track {
     script:
     """
     mkdir -p output
-    ##mkdir -p tmp/asncache/
-    ##prime_cache -cache tmp/asncache/ -ifmt asnb-seq-entry  -i ....  -oseq-ids /dev/null -split-sequences
-    
+    mkdir -p tmp/asncache/
+    auto_prime_cache.py -cache tmp/asncache/  -i ${genome_asn} -oseq-ids spids -split-sequences
+
     echo "${annotation.join('\n')}" > annotation.mft
 
-    locus_track  -nogenbank   -annotset annotation.mft -gc $gencoll_asn -lxr $lxr_data  -o_loci ./output/locus_track.rpt -o_conflicts ./output/conflicts.rpt -o_evidence ./output/evidence.rpt 
+    locus_track  -nogenbank -asn-cache tmp/asncache/  -annotset annotation.mft -gc $gencoll_asn -lxr $lxr_data  -o_loci ./output/locus_track.rpt -o_conflicts ./output/conflicts.rpt -o_evidence ./output/evidence.rpt 
+
+    rm -rf tmp
     """
     stub:
     """

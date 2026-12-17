@@ -7,12 +7,12 @@ include { merge_params } from '../../utilities'
 workflow align_as_tabular_sa {
     take:
         genome_asnb     //path: genome file
-        proteins_asnb   //path: protein file
+        target_proteins_asnb   //path: protein file
         asn_file       //path: alignment asn file from paf2asn
         parameters     // Map : extra parameter and parameter update
     main:
         String param = merge_params("", parameters, "align_format")
-        run_align_as_tabular_sa(genome_asnb, proteins_asnb, asn_file, param)
+        run_align_as_tabular_sa(genome_asnb, target_proteins_asnb, asn_file, param)
     emit:
         align_tab = run_align_as_tabular_sa.out.align_tab
 }
@@ -23,7 +23,7 @@ process run_align_as_tabular_sa{
     label 'small_mem'
     input:
         path genome, stageAs: 'indexed/genome.asnt'
-        path proteins,  stageAs: 'indexed/proteins.asnt'
+        path target_proteins,  stageAs: 'indexed/proteins.asnt'
         path asn_file
         val parameters
     output:

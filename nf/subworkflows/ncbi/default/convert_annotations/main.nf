@@ -40,20 +40,25 @@ process run_converter {
     mkdir -p output
     mkdir -p tmpout
     found_afbs=(0)
+    mv asn_inputs/annotated_genome.asn annotated_genome.asn
+    annotwriter ${gff_params} -nogenbank -i annotated_genome.asn -format gff3 -o output/complete.genomic.gff
+    annotwriter ${gff_params} -nogenbank -i annotated_genome.asn -format gtf -o output/complete.genomic.gtf
+    
     for af in asn_inputs/*
     do
         afb=\$(basename \$af)
         found_afbs+=(\${afb})
-        annotwriter ${gff_params} -nogenbank -i \${af} -format gff3 -o tmpout/\${afb}.genomic.gff
-        annotwriter ${gtf_params} -nogenbank -i \${af} -format gtf -o tmpout/\${afb}.genomic.gtf
+        #annotwriter ${gff_params} -nogenbank -i \${af} -format gff3 -o tmpout/\${afb}.genomic.gff
+        #annotwriter ${gtf_params} -nogenbank -i \${af} -format gtf -o tmpout/\${afb}.genomic.gtf
         asn2fasta -nogenbank -i \${af} -nucs-only |sed -e 's/^>lcl|\\(.*\\)/>\\1/' > tmpout/\${afb}.genomic.fna
         asn2fasta -nogenbank -i \${af} -feats rna_fasta -o tmpout/\${afb}.transcripts.fna
         asn2fasta -nogenbank -i \${af} -feats fasta_cds_na -o tmpout/\${afb}.cds.fna
         asn2fasta -nogenbank -i \${af} -prots-only -o tmpout/\${afb}.proteins.faa
     done
     ##echo 'D: ' \${found_afbs[@]}
-    cat `find tmpout -name *.gff -o -name all_unannot*.genomic.gff` > output/complete.genomic.gff
-    cat `find tmpout -name *.gtf -o -name all_unannot*.genomic.gtf` > output/complete.genomic.gtf
+    #awk '!(/^##gff-version/ && n++)' `find tmpout -name *.gff -o -name all_unannot*.genomic.gff` > output/complete.genomic.gff
+    #cat `find tmpout -name *.gff -o -name all_unannot*.genomic.gff` > output/complete.genomic.gff
+    #cat `find tmpout -name *.gtf -o -name all_unannot*.genomic.gtf` > output/complete.genomic.gtf
     cat `find tmpout -name *.genomic.fna -o -name all_unannot*.genomic.fna` > output/complete.genomic.fna
     cat `find tmpout -name *.transcripts.fna -o -name all_unannot*.transcripts.fna` > output/complete.transcripts.fna
     cat `find tmpout -name *.cds.fna -o -name all_unannot*.cds.fna` > output/complete.cds.fna

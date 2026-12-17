@@ -49,36 +49,12 @@ workflow minimap2_fasta {
         def genome_index_val = genome_index.first()
         def gencoll_val = gencoll.first()
         
-        def split_reads = parameters.get('split', 0) as int
-        
-        // Optionally split files if split parameter is provided and > 1
-        if (split_reads > 1) {
-            split_result = split_fasta_files(reads, split_reads)
-            // Emit individual files with computed job_id: part_number + (end - 1) * num_parts
-            // Capture split_reads in a final variable for closure
-            final int num_parts = split_reads
-            split_individual = split_result.flatMap { sra, files_1, files_2 ->
-                def list_1 = files_1 instanceof List ? files_1.sort() : (files_1 ? [files_1] : [])
-                def list_2 = files_2 instanceof List ? files_2.sort() : (files_2 ? [files_2] : [])
-                
-                def result = []
-                // .1. files: job_id = part_number (end=1)
-                for (int idx = 0; idx < list_1.size(); idx++) {
-                    result.add([sra, list_1[idx], idx + 1])
-                }
-                // .2. files: job_id = part_number + num_parts (end=2)
-                for (int idx = 0; idx < list_2.size(); idx++) {
-                    result.add([sra, list_2[idx], idx + 1 + num_parts])
-                }
-                return result
-            }
-            individual_files = split_individual
-        } else {
             // Process file pairs directly - handle both (sra, files) and (sra, files_1, files_2) tuples
             // For pre-split files (from fetch_sra_fasta), extract part number from filename
             individual_files = reads.flatMap { tuple_data ->
                 def sra = tuple_data[0]
-                def files_1, files_2
+                def files_1
+                def files_2
                 
                 // Handle both 2-element and 3-element tuple structures
                 if (tuple_data.size() >= 3) {
@@ -109,7 +85,7 @@ workflow minimap2_fasta {
                     def fname = list_1[0].getName()
                     if (fname =~ /\.part_(\d+)\./) {
                         // This is a pre-split file, use part number directly
-                        def part_num = extractPartNumber(fname)
+                        def part_num = extractPartNumber.call(fname)
                         def job_id = fname =~ /[._]2[._]/ ? part_num + 16 : part_num  // Assume 16 parts for _2 offset
                         return [[sra, list_1[0], job_id]]
                     }
@@ -117,7 +93,7 @@ workflow minimap2_fasta {
                 if (num_parts == 1 && list_2.size() == 1) {
                     def fname = list_2[0].getName()
                     if (fname =~ /\.part_(\d+)\./) {
-                        def part_num = extractPartNumber(fname)
+                        def part_num = extractPartNumber.call(fname)
                         return [[sra, list_2[0], part_num + 16]]  // _2 files get offset
                     }
                 }
@@ -125,18 +101,17 @@ workflow minimap2_fasta {
                 
                 def result = []
                 // _1 files: job_id = part_number (end=1)
-                for (int idx = 0; idx < list_1.size(); idx++) {
-                    def part_num = extractPartNumber(list_1[idx].getName())
-                    result.add([sra, list_1[idx], part_num])
+                list_1.eachWithIndex { file_1, idx ->
+                    def part_num = extractPartNumber.call(file_1.getName())
+                    result.add([sra, file_1, part_num])
                 }
                 // _2 files: job_id = part_number + num_parts (end=2)
-                for (int idx = 0; idx < list_2.size(); idx++) {
-                    def part_num = extractPartNumber(list_2[idx].getName())
-                    result.add([sra, list_2[idx], part_num + num_parts])
+                list_2.eachWithIndex { file_2, idx ->
+                    def part_num = extractPartNumber.call(file_2.getName())
+                    result.add([sra, file_2, part_num + num_parts])
                 }
                 return result
             }
-        }
         // individual_files.view { "individual_files: $it" }
         minimap2_wnode_fasta(genome_fasta_val, genome_index_val, gencoll_val, individual_files, max_intron, parameters)
         gpx_qdump(minimap2_wnode_fasta.out.alignments.collect())
@@ -152,60 +127,23 @@ process split_fasta_files {
     label 'single_cpu'
     label 'small_mem'
     input:
+        // Files named <run>_1.<ext> / <run>_2.<ext> (index_reads convention)
         tuple val(sampleID), path(fasta_rna_files, stageAs: "reads/*")
-        val split_parts
+        val split_min
+        val split_ids
     output:
-        // Output patterns: .1. files (required) and .2. files (optional for paired-end)
-        tuple val(sampleID), path('output/*.1.*', arity: '1..*'), path('output/*.2.*', arity: '0..*')
+        tuple val(sampleID), path('output/*_1.*', arity: '1..*'), path('output/*_2.*', arity: '0..*')
     script:
     """
-    mkdir -p output
-    
-    # Rename files to use .1. and .2. convention if they use _1 and _2
-    for f in reads/*; do
-        [ -e "\$f" ] || continue
-        case "\$f" in
-            *_1.*) newname=\$(echo "\$f" | sed 's/_1\\./.1./'); mv "\$f" "\$newname" ;;
-            *_2.*) newname=\$(echo "\$f" | sed 's/_2\\./.2./'); mv "\$f" "\$newname" ;;
-        esac
-    done
-    
-    # For files without .1. or .2. (single-end), rename to .1. convention
-    for f in reads/*; do
-        [ -e "\$f" ] || continue
-        base=\$(basename "\$f")
-        # Skip if already has .1. or .2. in name
-        if [[ "\$base" == *.1.* ]] || [[ "\$base" == *.2.* ]]; then
-            continue
-        fi
-        # Handle compression extensions
-        comp_ext=""
-        name="\$base"
-        if [[ "\$name" == *.gz ]]; then
-            comp_ext=".gz"
-            name="\${name%.gz}"
-        elif [[ "\$name" == *.zst ]]; then
-            comp_ext=".zst"
-            name="\${name%.zst}"
-        fi
-        ext="\${name##*.}"
-        stem="\${name%.*}"
-        newname="\${stem}.1.\${ext}\${comp_ext}"
-        mv "reads/\$base" "reads/\$newname"
-    done
-    
-    # Split each file - seqkit handles compressed input automatically
-    # Use .gz extension to force gzip-compressed output (seqkit preserves format extension)
-    for f in reads/*; do
-        [ -e "\$f" ] || continue
-        seqkit split2 -p ${split_parts} -O output --extension .gz "\$f"
-    done
+    split_reads_fasta.sh ${split_min} ${split_ids} output reads/*
     """
     stub:
     """
     mkdir -p output
-    touch output/${sampleID}.1.part_001.fasta.gz
-    touch output/${sampleID}.2.part_001.fasta.gz
+    for f in reads/*; do
+        stem=\$(basename "\$f"); stem=\${stem%%.*}
+        touch output/\${stem}.part_001.fasta.gz
+    done
     """
 }
 
@@ -227,9 +165,10 @@ process minimap2_wnode_fasta {
     script:
         def nthreads=task.ext.threads
         String minimap2_params = merge_params("-t ${nthreads}", parameters, "minimap2-params")
-        String minimap2_wnode_params =  merge_params("-max-intron ${max_intron}", parameters, "minimap2-wnode") +
-                                        ' ' + merge_params("", parameters, "minimap2_wnode_fasta") +
-                                        ' -minimap2-params "' + minimap2_params + '"'
+        String wnode           = merge_params("-max-intron ${max_intron}", parameters, "minimap2-wnode")
+        String wnodeFasta      = merge_params("", parameters, "minimap2_wnode_fasta")
+        String minimap2_wnode_params = [
+            wnode, wnodeFasta, "-minimap2-params \"${minimap2_params}\""].findAll { it?.trim() }.join(' ')
     """
     # Create job.xml inline - one job entry per read file
     for f in reads/*; do
@@ -240,13 +179,14 @@ process minimap2_wnode_fasta {
     mkdir -p tmp/asncache
     mkdir -p tmp/interim
     prime_cache -cache tmp/asncache/ -ifmt fasta -i genome/* -split-sequences
-    minimap2_wnode -separate-output-by-run no -minimap2-executable `which minimap2` -filter-executable `which exon_selector` -start-job-id ${task.index} -input-jobs job.xml -nogenbank -asn-cache tmp/asncache -gc $gencoll -work-area tmp -O tmp/interim $minimap2_wnode_params
+    minimap2_wnode -separate-output-by-run no -run-id '${sampleID}' -minimap2-executable `which minimap2` -filter-executable `which exon_selector` -start-job-id ${task.index} -input-jobs job.xml -nogenbank -asn-cache tmp/asncache -gc $gencoll -work-area tmp -O tmp/interim $minimap2_wnode_params
     mkdir -p alignments
     cat tmp/interim/* > alignments/minimap2_wnode.${task.index}.gpx-job.asnb
     rm -rf tmp
     """
     stub:
-        String minimap2_params = merge_params("", parameters, "minimap2-params")
+        def nthreads=task.ext.threads
+        String minimap2_params = merge_params("-t ${nthreads}", parameters, "minimap2-params")
         String minimap2_wnode_params =  merge_params("-max-intron $max_intron", parameters, "minimap2-wnode") +
                                         ' ' + merge_params("", parameters, "minimap2_wnode_fasta") +
                                         ' -minimap2-params "' + minimap2_params + '"'

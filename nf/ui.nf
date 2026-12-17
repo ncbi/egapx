@@ -30,12 +30,13 @@ process export {
         path rnaseq_run_stats, stageAs: 'stats/rnaseq_short/*'
         path rnaseq_align_report, stageAs: 'stats/rnaseq_short/*'
         path rnaseq_run_reports, stageAs: 'stats/rnaseq_short/*'
-        path rnaseq_long_align_report, stageAs: 'stats/rnaseq_long/*'
-        path multiqc_report, stageAs: 'multiqc_report/*'
-        path rnlp_filter_est_align_stats, stageAs: 'stats/rnaseq_long/*'
-        path minimap2_stats, stageAs: 'stats/rnaseq_long/*'
         path filtered_protein_alignments, stageAs: 'filtered_protein_alignments/*'
+        path multiqc_report, stageAs: 'multiqc_report/*'
+        path rnaseq_long_align_report, stageAs: 'stats/rnaseq_long/*'
+        path rnlp_filter_est_align_stats, stageAs: 'stats/rnaseq_long/*'
+        //path minimap2_stats, stageAs: 'stats/rnaseq_long/*'
         path prot_align_stats, stageAs: 'stats/target_proteins/*'
+        path gnomon_hmm_params, stageAs: 'GNOMON/*'
         // path locus
     output:
         path "*", includeInputs: true
@@ -79,6 +80,7 @@ workflow {
            egapx.out.multiqc_report,
            egapx.out.rnaseq_long_align_report,
            egapx.out.rnlp_filter_est_align_stats,
-           egapx.out.minimap2_stats,
-           egapx.out.prot_align_stats)
+           //egapx.out.minimap2_stats,
+           egapx.out.prot_align_stats,
+           egapx.out.gnomon_hmm_params)
 }

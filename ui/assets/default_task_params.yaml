@@ -59,14 +59,14 @@ tasks:
   miniprot:
     split_proteins: -n 25000
     miniprot: -p 0.4 --outs=0.4
+  fetch_sra_fasta_long:
+    split_min: 16
+    split_ids: 25000
   minimap2_index:
     minimap2_index: -k 15 -w 5
   minimap2_wnode:
-    split: 16
     gpx_qsubmit: -batch-size 5000 -max-execs 100
-    minimap2-wnode: -est_colocation_weight 0 -min-entropy 0.65
-      -workers 1 -generate-stats
-      -output_one_orientation_only -trust_input_collation -with-best-placement
+    minimap2-wnode: -est_colocation_weight 0 -min-entropy 0.65 -workers 1 -generate-stats -output_one_orientation_only -trust_input_collation -with-best-placement
     minimap2_wnode_fasta: -include-mismatch-bases no -high-qual-coverage-score no
     minimap2-params: -x splice --eqx --MD --cs -Y --sam-hit-only -M 0.9 -p 0.1 -N 25 
   filter_est_align:

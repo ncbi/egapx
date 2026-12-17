@@ -28,7 +28,7 @@ process run_align_sort {
         path alignments
         val parameters
     output:
-        path ('output/*.asn')  , emit: 'sorted_asn_file'
+        path ('output/sorted_aligns.asn')  , emit: 'sorted_asn_file'
     script:
     """
     mkdir -p output
@@ -41,7 +41,6 @@ process run_align_sort {
     stub:
     """
     mkdir -p output
-    name=`echo "${alignments.join('\n')}" | md5sum | cut -c-16`
-    touch output/\${name}.sorted_aligns.asn
+    touch output/sorted_aligns.asn
     """
 }

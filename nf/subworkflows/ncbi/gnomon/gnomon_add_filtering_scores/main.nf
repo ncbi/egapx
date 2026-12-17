@@ -13,12 +13,12 @@ workflow gnomon_add_filtering_scores {
         gnomon_quality_report
         best_naming_hits
         models
-        swiss_prot_asn
+        identify_proteins_asn
         parameters  // Map : extra parameter and parameter update
     main:
         default_params = " -naming-db-support-filter 'pct_coverage >= 70 AND align_length >= 100 AND symmetric_overlap >= 75' -search-set-support-filter '0=1' -cap-and-polya-markup"
         effective_params = merge_params(default_params, parameters, 'gnomon_filter_models')
-        filter_models = gnomon_filter_models(naming_db_secondary_support, search_set_secondary_support, gnomon_filtering_scores_file, gnomon_quality_report , best_naming_hits, models, swiss_prot_asn, effective_params)
+        filter_models = gnomon_filter_models(naming_db_secondary_support, search_set_secondary_support, gnomon_filtering_scores_file, gnomon_quality_report , best_naming_hits, models, identify_proteins_asn, effective_params)
     emit:
         gnomon_filter_models = filter_models
 }
@@ -33,7 +33,7 @@ process gnomon_filter_models {
         path gnomon_quality_report
         path best_naming_hits
         path models
-        path swiss_prot_asn
+        path identify_proteins_asn
         val params
     output:
         path "scored.models.asn", emit: "gnomon_filter_models"
@@ -42,7 +42,7 @@ process gnomon_filter_models {
 
     mkdir -p tmp/asncache/
     prime_cache -cache tmp/asncache/ -ifmt asnb-seq-entry  -i ${models} -oseq-ids spids -split-sequences
-    prime_cache -cache tmp/asncache/ -ifmt asnb-seq-entry  -i ${swiss_prot_asn} -oseq-ids spids2 -split-sequences
+    prime_cache -cache tmp/asncache/ -ifmt asnb-seq-entry  -i ${identify_proteins_asn} -oseq-ids spids2 -split-sequences
 
     echo "${gnomon_filtering_scores_file.join('\n')}" > scores.mft
     echo "${naming_db_secondary_support.join('\n')}" > naming_db_secondary_support.mft

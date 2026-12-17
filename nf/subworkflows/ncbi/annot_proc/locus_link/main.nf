@@ -9,6 +9,7 @@ workflow locus_link {
         orthologs
         annotation 
         gencoll_asn
+        genome_asn
         gnomon_lds2_source
         best_prot_hit
         track_loci
@@ -25,7 +26,7 @@ workflow locus_link {
         default_params = ""
         effective_params = merge_params(default_params, parameters, 'locus_type')
         run_locus_link(best_refseq_prot_hit, orthologs, annotation, 
-                 gencoll_asn, gnomon_lds2_source, best_prot_hit, track_loci, comparisons,  curr_prev_compare,  
+                 gencoll_asn, genome_asn, gnomon_lds2_source, best_prot_hit, track_loci, comparisons,  curr_prev_compare,  
                  gnomon_biotypes, lxr_data, lineage_taxids, name_cleanup_rules_file, proteins_asn, name_from_ortholog,  default_params)
     emit:
         best_gnomon_prot_hit = run_locus_link.out.best_gnomon_prot_hit
@@ -46,6 +47,7 @@ process run_locus_link {
         path orthologs
         path annotation 
         path gencoll_asn
+        path genome_asn
         path gnomon_lds2_source, stageAs: 'genome/*'
         path best_prot_hit
         path track_loci
@@ -69,7 +71,8 @@ process run_locus_link {
     """
     mkdir -p output
     mkdir -p tmp/asncache/
-    prime_cache -cache tmp/asncache/ -ifmt asnb-seq-entry  -i $proteins_asn  -oseq-ids /dev/null -split-sequences
+    auto_prime_cache.py -cache tmp/asncache/  -i ${genome_asn} -oseq-ids spidsg -split-sequences
+    auto_prime_cache.py -cache tmp/asncache/  -i ${proteins_asn} -oseq-ids spidsp -split-sequences
     
     lds2_indexer -source genome/ -db tmp/LDS2 
     echo "${best_prot_hit.join('\n')}" > best_prot_hit.mft

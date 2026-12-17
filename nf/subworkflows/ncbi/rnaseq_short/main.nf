@@ -4,19 +4,18 @@
 
 nextflow.enable.dsl=2
 
-params.import_prefix = "../../../../nf/subworkflows/ncbi/" // redirected during testing
+include { fetch_sra_fasta } from "./fetch_sra_fasta/main"
+include { star_index } from "./star_index/main"
+include { star_wnode as star } from "./star_wnode/main"
+include { count_reads; patch_run_metadata } from "../setup/main"
+include { bam_strandedness } from "./bam_strandedness/main"
+include { bam_bin_and_sort } from "./bam_bin_and_sort/main"
+include { bam2asn } from "./convert_from_bam/main"
+include { rnaseq_collapse } from "./rnaseq_collapse/main"
+include { rnaseq_register_stats } from "./rnaseq_register_stats/main"
+include { rnaseq_align_report } from "./rnaseq_align_report/main"
 
-include { fetch_sra_fasta } from "./${params.import_prefix}rnaseq_short/fetch_sra_fasta/main"
-include { star_index } from "./${params.import_prefix}rnaseq_short/star_index/main"
-include { star_wnode as star } from "./${params.import_prefix}rnaseq_short/star_wnode/main"
-include { bam_strandedness } from "./${params.import_prefix}rnaseq_short/bam_strandedness/main"
-include { bam_bin_and_sort } from "./${params.import_prefix}rnaseq_short/bam_bin_and_sort/main"
-include { bam2asn } from "./${params.import_prefix}rnaseq_short/convert_from_bam/main"
-include { rnaseq_collapse } from "./${params.import_prefix}rnaseq_short/rnaseq_collapse/main"
-include { rnaseq_register_stats } from "./${params.import_prefix}rnaseq_short/rnaseq_register_stats/main"
-include { rnaseq_align_report } from "./${params.import_prefix}rnaseq_short/rnaseq_align_report/main"
-
-include { checkpoint_save; checkpoint_load_channels; CHECKPOINT_LOAD_JSON} from "./../../../../nf/lib/checkpoint_both"
+include { checkpoint_save; checkpoint_load_channels; CHECKPOINT_LOAD_JSON} from "../../../../nf/lib/checkpoint_both"
 
 
 params.intermediate = false
@@ -90,50 +89,75 @@ workflow rnaseq_short_plane {
         // Satisfy quirks of Nextflow compiler
         def reads_ids1 = reads_ids
         def sra_run_list = reads_ids ? Channel.fromList(reads_ids1) : null
-        def ch_reads = []
-        try {
-            ch_reads = Channel.fromList(reads)
-        }
-        catch( Exception e ) {
-           ch_reads = reads
-        }
+        def ch_reads = reads instanceof List ? Channel.fromList(reads) : reads
 
         star_bam_out = []
         star_logs_out = []
         // Conditional code on SRA reads source
         if (reads_ids || reads) {
             def index = star_index(unpacked_genome_fasta, task_params.get('star_index', [:]))
-            def ch_align, ch_align_index, ch_star_logs
+            def ch_align
+            def ch_align_index
+            def ch_star_logs
+
+            // Metadata whose local-run read/base counts get patched with real
+            // totals. Value channel so it is reused by every per-run consumer.
+            def effective_metadata = reads_metadata
+
+            // merge_order = 'bam' (default): stamp ZR in STAR, merge BAMs per region, convert once.
+            // merge_order = 'asn': per-run sam2asn -run-id, merge ASN vols.
+            def merge_order = task_params.get('merge_order', 'bam')
+            def star_params = task_params.get('star_wnode', [:])
+            if (merge_order == 'bam') {
+                def star_wnode_options = ((star_params.get('star_wnode') ?: '') + ' -tag-run').trim()
+                star_params = star_params + [star_wnode: star_wnode_options]
+            }
+
             if (reads_ids) {
-                def reads_fasta_pairs = fetch_sra_fasta(sra_run_list, task_params.get('fetch_sra_fasta', [:]))
-                (ch_align, ch_align_index, ch_star_logs) = star(scaffolds, reads_fasta_pairs, genome_asn, index, max_intron, task_params.get('star_wnode', [:]))
-            } else if (ch_reads) {
-                (ch_align, ch_align_index, ch_star_logs) = star(scaffolds, ch_reads, genome_asn, index, max_intron, task_params.get('star_wnode', [:]))
+                def reads_fasta_pairs = fetch_sra_fasta(sra_run_list, task_params.get('fetch_sra_fasta', [:]), false)
+                (ch_align, ch_align_index, ch_star_logs) = star(scaffolds, reads_fasta_pairs, genome_asn, index, max_intron, star_params)
             } else {
-                (ch_align, ch_align_index, ch_star_logs) = star(scaffolds, reads, genome_asn, index, max_intron, task_params.get('star_wnode', [:]))
+                // Local reads keep their original sequence IDs; patch real
+                // read/base counts into the metadata (counts only, no per-read map).
+                count_reads(ch_reads)
+                def run_counts = count_reads.out.counts.collectFile(name: 'run_counts.tsv', newLine: false)
+                effective_metadata = patch_run_metadata(reads_metadata, run_counts).first()
+                (ch_align, ch_align_index, ch_star_logs) = star(scaffolds, ch_reads, genome_asn, index, max_intron, star_params)
             }
             //
 
-            bam_strandedness(ch_align.collect(), reads_metadata, task_params.get('bam_strandedness', [:]))
+            bam_strandedness(ch_align.collect(), effective_metadata, task_params.get('bam_strandedness', [:]))
             def strandedness = bam_strandedness.out.strandedness
+            def stranded_runs = bam_strandedness.out.stranded_runs.ifEmpty([])
+            def unstranded_runs = bam_strandedness.out.unstranded_runs.ifEmpty([])
 
-            // Run bam_bin_and_sort
-            bam_bin_and_sort(ch_align, ch_align_index, unpacked_genome_fasta, organelles, task_params.get('bam_bin_and_sort', [:]))
-            def bam_bins = bam_bin_and_sort.out.sorted
+            // Bin each run's BAM into region bins; merge_order selects whether the
+            // cross-run merge happens on BAMs (here) or on ASN vols (in bam2asn).
+            bam_bin_and_sort(ch_align, ch_align_index, unpacked_genome_fasta, organelles,
+                             task_params.get('bam_bin_and_sort', [:]) + [merge_order: merge_order])
 
-            // Run BAM2ASN
-            bam2asn(bam_bins, strandedness, genome_asn, reads_metadata, task_params.get('convert_from_bam', [:]))
-            def asn_align = bam2asn.out.align.collect()
-            def keylist = bam2asn.out.keylist.collect()
+            def asn_align
+            def keylist
+            if (merge_order == 'bam') {
+                // One ZR-tagged BAM per region; convert once, no ASN merge.
+                bam2asn(bam_bin_and_sort.out.merged, strandedness, genome_asn,
+                        task_params.get('convert_from_bam', [:]) + [read_tag: true])
+            } else {
+                // Per-run bins + single -run-id; bam2asn merges the per-run vols.
+                bam2asn(bam_bin_and_sort.out.sorted, strandedness, genome_asn,
+                        task_params.get('convert_from_bam', [:]))
+            }
+            asn_align = bam2asn.out.align.collect()
+            keylist = bam2asn.out.keylist.collect()
 
-            rnaseq_collapse(genome_asn, keylist, asn_align, reads_metadata, 10, task_params.get('rnaseq_collapse', [:]))
+            // Suspect runs (failed strandedness QA) are excluded from the
+            // annotation inside rnaseq_collapse using these run lists.
+            rnaseq_collapse(genome_asn, keylist, asn_align, effective_metadata, stranded_runs, unstranded_runs, 10, task_params.get('rnaseq_collapse', [:]))
 
             // Run rnaseq_register_stats
             def collapsed_aligns = rnaseq_collapse.out.alignments
             def per_run_counts = keylist
-            def stranded_runs = bam_strandedness.out.stranded_runs.ifEmpty([])
-            def unstranded_runs = bam_strandedness.out.unstranded_runs.ifEmpty([])
-            rnaseq_register_stats(gencoll_asn, reads_metadata, collapsed_aligns, per_run_counts, stranded_runs, unstranded_runs, task_params.get('rnaseq_register_stats', [:]))
+            rnaseq_register_stats(gencoll_asn, effective_metadata, collapsed_aligns, per_run_counts, stranded_runs, unstranded_runs, task_params.get('rnaseq_register_stats', [:]))
 
             // Run rnaseq_align_report
             def run_stats = rnaseq_register_stats.out.outputs
@@ -148,7 +172,7 @@ workflow rnaseq_short_plane {
                 .unique()
                 .collect()
 
-            rnaseq_align_report(gencoll_asn, reads_metadata, per_run_counts, run_stats, run_list, task_params.get('rnaseq_align_report', [:]))
+            rnaseq_align_report(gencoll_asn, effective_metadata, per_run_counts, run_stats, run_list, task_params.get('rnaseq_align_report', [:]))
             star_bam_out = ch_align
             star_logs_out = ch_star_logs
         }

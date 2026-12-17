@@ -4,15 +4,12 @@
 
 nextflow.enable.dsl=2
 
-params.import_prefix = "../../../../nf/subworkflows/ncbi/" // redirected during testing
-
-// this process doesnt exist under test
-include { rename_fasta_ids } from "./../setup/main"
-include { fetch_sra_fasta } from "./${params.import_prefix}rnaseq_short/fetch_sra_fasta/main"
-include { minimap2_index } from "./${params.import_prefix}rnaseq_long/minimap2_index/main"
-include { minimap2_fasta } from "./${params.import_prefix}rnaseq_long/minimap2_wnode/main"
-include { filter_est_align } from "./${params.import_prefix}rnaseq_long/filter_est_align/main"
-include { long_read_align_report } from "./${params.import_prefix}rnaseq_long/long_read_align_report/main"
+include { index_reads; patch_run_metadata } from "../setup/main"
+include { fetch_sra_fasta as fetch_sra_fasta_long } from "../rnaseq_short/fetch_sra_fasta/main"
+include { minimap2_index } from "./minimap2_index/main"
+include { minimap2_fasta; split_fasta_files } from "./minimap2_wnode/main"
+include { filter_est_align } from "./filter_est_align/main"
+include { long_read_align_report } from "./long_read_align_report/main"
 include { gp_register_stats } from '../shared/gp_register_stats/main.nf'
 
 include { checkpoint_save; checkpoint_load_channels; CHECKPOINT_LOAD_JSON} from "./../../../../nf/lib/checkpoint_both"
@@ -74,16 +71,12 @@ workflow rnaseq_long_plane {
         // and serves as the primary mode selector.
         def sra_run_list = reads_ids ? Channel.fromList(reads_ids) : null
 
-        // Tracks whether rename_fasta_ids was actually INVOKED. Gate all .out access on
+        // Tracks whether index_reads was actually INVOKED. Gate all .out access on
         // this, never on the reads value (a channel can't be tested synchronously).
-        def used_rename = false
+        def used_index = false
 
         def minimap_wnode_params = task_params.get('minimap2_wnode', [:])
-        def fetch_sra_params = task_params.get('fetch_sra_fasta', [:])
-        // Pass split from minimap2_wnode to fetch_sra_fasta so splitting happens at download time
-        if (minimap_wnode_params.get('split', '')) {
-            fetch_sra_params = fetch_sra_params + [split: minimap_wnode_params.get('split')]
-        }
+        def fetch_sra_params = task_params.get('fetch_sra_fasta_long', [:])
 
         // Does the caller intend the reads path? reads_ids takes precedence.
         // For a List we can test emptiness now; a channel is treated as "present" and
@@ -91,76 +84,41 @@ workflow rnaseq_long_plane {
         def use_reads = !reads_ids && ( (reads instanceof List) ? !reads.isEmpty() : (reads != null) )
 
         if (reads_ids) {
-            def reads_fasta_pairs = fetch_sra_fasta(sra_run_list, fetch_sra_params)
-            // Splitting already happened in fetch_sra_fasta; strip split for the wnode stage.
-            def minimap_wnode_params_nosplit = minimap_wnode_params.findAll { k, v -> k != 'split' }
-            minimap2_fasta(genome_fasta, genome_index, gencoll, reads_fasta_pairs, max_intron, minimap_wnode_params_nosplit)
+            // Split happens inside fetch so the dumped FASTA is deleted in the same task.
+            def reads_fasta_pairs = fetch_sra_fasta_long(sra_run_list, fetch_sra_params, true)
+            minimap2_fasta(genome_fasta, genome_index, gencoll, reads_fasta_pairs, max_intron, minimap_wnode_params)
 
         } else if (use_reads) {
-            // Normalize reads (List or channel) into a channel of pairs, then assign a
-            // REPRODUCIBLE 1-based counter by sorting on the pair name. Sorting makes the
-            // counter independent of run-to-run emission order, so a given pair always gets
-            // the same srr_id (important for -resume and reproducibility).
+            // Keep original sequence IDs; minimap2 stamps the run on each alignment.
             def reads_ch = (reads instanceof List) ? Channel.fromList(reads) : reads
 
-            def indexed = reads_ch
-                .toList()                                   // gather all pairs (deferred)
-                .flatMap { pairs ->
-                    pairs
-                        .sort { a, b -> a[0] <=> b[0] }     // deterministic order by run_name
-                        .indexed(1)                         // 1-based counter
-                        .collect { i, pair -> tuple(pair, i) }
-                }
+            index_reads(reads_ch)
+            used_index = true
 
-            // Two positional inputs to rename_fasta_ids, derived from one ordered source so
-            // they stay aligned emission-for-emission.
-            def pairs_ch = indexed.map { pair, i -> pair }   // [ run_name, [files] ]
-            def index_ch = indexed.map { pair, i -> i }      // numeric srr_id
-
-            rename_fasta_ids(pairs_ch, index_ch)
-            used_rename = true
-
-            minimap2_fasta(genome_fasta, genome_index, gencoll, rename_fasta_ids.out.fasta_pair_list, max_intron, minimap_wnode_params)
+            // Same split rule as SRA reads (fetch_sra_fasta_long params); split_min 0 = off.
+            def split_min = fetch_sra_params.get('split_min', 0) as int
+            def reads_to_align = split_min > 0
+                ? split_fasta_files(index_reads.out.fasta_pair_list, split_min, fetch_sra_params.get('split_ids', 1000000))
+                : index_reads.out.fasta_pair_list
+            minimap2_fasta(genome_fasta, genome_index, gencoll, reads_to_align, max_intron, minimap_wnode_params)
 
         } else {
             minimap2_fasta(genome_fasta, genome_index, gencoll, reads, max_intron, minimap_wnode_params)
         }
 
-        // Merge renamed run metadata with original metadata for long_read_align_report.
-        // Gated on used_rename (actual invocation), NOT on the reads value.
+        // Patch metadata read/base counts for local runs with real totals from
+        // index_reads. Gated on used_index (actual invocation), NOT the reads value.
         def effective_metadata = long_reads_metadata
-        def id_map = Channel.of([])
-        if (used_rename) {
-            def renamed_metadata = rename_fasta_ids.out.metadata.collectFile(name: 'renamed_runs_metadata.dat', newLine: false)
-            effective_metadata = merge_sra_metadata(long_reads_metadata, renamed_metadata)
-            id_map = rename_fasta_ids.out.id_map.collectFile(name: 'run_id_map.tsv', newLine: false)
+        if (used_index) {
+            def run_counts = index_reads.out.counts.collectFile(name: 'run_counts.tsv', newLine: false)
+            effective_metadata = patch_run_metadata(long_reads_metadata, run_counts)
         }
 
         filter_est_align(minimap2_fasta.out.alignments, gencoll, task_params.get('filter_est_align', [:]))
-        long_read_align_report(gencoll, minimap2_fasta.out.minimap2_stats, effective_metadata, filter_est_align.out.stats, id_map, task_params.get('long_read_align_report', [:]))
+        long_read_align_report(gencoll, minimap2_fasta.out.minimap2_stats, effective_metadata, filter_est_align.out.stats, task_params.get('long_read_align_report', [:]))
     emit:
         alignments = filter_est_align.out.alignments
         minimap2_stats = minimap2_fasta.out.minimap2_stats
         align_report = long_read_align_report.out.align_report
         filter_est_align_stats = filter_est_align.out.stats
-}
-
-
-process merge_sra_metadata {
-    label 'single_cpu'
-    label 'small_mem'
-    input:
-        path original_metadata
-        path renamed_metadata
-    output:
-        path 'merged_sra_metadata.dat'
-    script:
-    """
-    cat ${original_metadata} > merged_sra_metadata.dat
-    cat ${renamed_metadata} >> merged_sra_metadata.dat
-    """
-    stub:
-    """
-    cat ${original_metadata} > merged_sra_metadata.dat
-    """
 }

@@ -14,14 +14,14 @@ include { merge_params } from '../../utilities'
 workflow best_protein_hits {
     take:
         gnomon_prot_asn
-        swiss_prot_asn
+        identify_proteins_asn
         prot_alignments
         parameters  // Map : extra parameter and parameter update
     main:
         String align_filter_params = merge_params('-ifmt seq-align-set -nogenbank', parameters, 'align_filter')
         String align_sort_params = merge_params('-ifmt seq-align-set -nogenbank', parameters, 'align_sort')
 
-        run_protein_filter_replacement(gnomon_prot_asn, swiss_prot_asn, prot_alignments, align_filter_params, align_sort_params)
+        run_protein_filter_replacement(gnomon_prot_asn, identify_proteins_asn, prot_alignments, align_filter_params, align_sort_params)
 
     emit:
         alignments = run_protein_filter_replacement.out
@@ -33,7 +33,7 @@ process run_protein_filter_replacement {
     label 'small_mem'
     input:
         path gnomon_prot_asn, stageAs: 'indexed/*'
-        path swiss_prot_asn, stageAs: 'indexed/*'
+        path identify_proteins_asn, stageAs: 'indexed/*'
         path input_prot_alignments, stageAs: "input_alignments.asnb"
         val align_filter_params
         val align_sort_params
@@ -44,7 +44,7 @@ process run_protein_filter_replacement {
     mkdir -p tmp
     mkdir -p tmp/asncache
     prime_cache -cache tmp/asncache/ -ifmt asnb-seq-entry  -i ${gnomon_prot_asn} -oseq-ids /dev/null -split-sequences
-    prime_cache -cache tmp/asncache/ -ifmt asnb-seq-entry  -i ${swiss_prot_asn} -oseq-ids /dev/null -split-sequences
+    prime_cache -cache tmp/asncache/ -ifmt asnb-seq-entry  -i ${identify_proteins_asn} -oseq-ids /dev/null -split-sequences
 
     mkdir -p ./output
     align_sort $align_sort_params -tmp tmp   -asn-cache tmp/asncache  -i ./input_alignments.asnb -o output/best_protein_hits.asnb
