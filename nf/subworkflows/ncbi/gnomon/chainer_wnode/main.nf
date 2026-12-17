@@ -19,7 +19,7 @@ workflow chainer_wnode {
         parameters  // Map : extra parameter and parameter update
     main:
         String submit_chainer_params =  merge_params("-minimum-abut-margin 20 -separate-within-introns", parameters, 'submit_chainer')
-        String chainer_wnode_params = merge_params("", parameters, 'chainer_wnode')
+        String chainer_wnode_params = merge_params("-long-read-identity-threshold 97 -long-read-short-count-threshold 200000000 -short-read-filter-threshold 150000000", parameters, 'chainer_wnode')
         String gpx_make_outputs_params =  merge_params("-default-output-name chains -slices-for affinity -sort-by affinity", parameters, 'gpx_make_outputs')
         
         def (jobs, lines_per_file) = generate_jobs(sorted_alignments, submit_chainer_params)
@@ -43,15 +43,18 @@ process generate_jobs {
         val params
     output:
         path "job.*"
-        env lines_per_file
+        env 'lines_per_file'
     script:
         njobs=task.ext.split_jobs
     """
     #!/usr/bin/env bash
     # generate_jobs $sort_aligns $params -output chains -output-slices chains_slices -output-evidence evidence -output-evidence-slices evidence_slices
-    submit_chainer $params -asn $sort_aligns -o jobs
+    # submit_chainer accepts a single -asn file; use a manifest to support one or more alignment inputs
+    for a in $sort_aligns; do echo "\$a"; done > aligns.mft
+    submit_chainer $params -asn-manifest aligns.mft -o jobs
     total_lines=\$(wc -l <jobs)
     (( lines_per_file = (total_lines + ${njobs} - 1) / ${njobs} ))
+    export lines_per_file
     echo total_lines=\$total_lines, lines_per_file=\$lines_per_file
     ####split -l\$lines_per_file jobs job. -da 3
     # Use round robin to distribute jobs across nodes more evenly
@@ -71,6 +74,7 @@ process generate_jobs {
     done
     split -nr/$njobs jobs job. -da 3
     lines_per_file=10
+    export lines_per_file
     """
 }
 
@@ -113,7 +117,7 @@ process run_chainer {
 
 
     mkdir -p tmp/interim
-    chainer_wnode $params -start-job-id \$start_job_id  -workers ${task.ext.threads} -input-jobs ${job} -O tmp/interim -nogenbank -asn-cache tmp/asncache/ -evidence-denylist-manifest evidence_denylist.mft -gap-fill-allowlist-manifest gap_fill_allowlist.mft -param ${hmm_params} -scaffolds-manifest scaffolds.mft -trusted-genes-manifest trusted_genes.mft > rm_me.out 2> rm_me.err
+    chainer_wnode $params -start-job-id \$start_job_id  -workers ${task.ext.threads} -input-jobs ${job} -O tmp/interim -nogenbank -asn-cache tmp/asncache/ -evidence-denylist-manifest evidence_denylist.mft -gap-fill-allowlist-manifest gap_fill_allowlist.mft -param ${hmm_params} -scaffolds-manifest scaffolds.mft -trusted-genes-manifest trusted_genes.mft 
 
     mkdir -p output
     cat tmp/interim/* > output/chainer_wnode.${task.index}.gpx-job.asnb

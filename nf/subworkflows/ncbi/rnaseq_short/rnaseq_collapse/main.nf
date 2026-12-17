@@ -10,6 +10,8 @@ workflow rnaseq_collapse {
         scaffold_list     // path: file with list of scaffolds
         alignments        // value channel path: align files
         sra_metadata_list // path: file with sra metadata
+        stranded_runs     // path: list of runs classified as stranded (may be empty)
+        unstranded_runs   // path: list of runs classified as unstranded (may be empty)
         max_jobs          // val: max number of jobs
         parameters        // Map: extra parameter and parameter update
     main:
@@ -17,14 +19,51 @@ workflow rnaseq_collapse {
         String rnaseq_collapse_params = merge_params("-backlog 1 -max-jobs 1 -support-non-sra", parameters, 'rnaseq_collapse')
         String gpx_make_outputs_params =  merge_params("-default-output-name align -slices-for affinity -sort-by job-id -unzip align", parameters, 'gpx_make_outputs')
 
+        // Suspect runs (failed strandedness QA) must not contribute to the
+        // annotation: restrict the metadata to valid runs so the collapse
+        // skips their alignments, matching GPIPE behavior where such runs
+        // are kept out of all downstream processing.
+        def valid_metadata = filter_valid_run_metadata(sra_metadata_list, stranded_runs, unstranded_runs).first()
+
         def (jobs, lines_per_file) = generate_jobs(genome, scaffold_list, max_jobs, create_jobs_params)
-        def collected = run_rnaseq_collapse(genome, scaffold_list, alignments, sra_metadata_list, jobs.flatten(), lines_per_file, rnaseq_collapse_params) | collect
+        def collected = run_rnaseq_collapse(genome, scaffold_list, alignments, valid_metadata, jobs.flatten(), lines_per_file, rnaseq_collapse_params) | collect
         run_gpx_make_outputs(collected, gpx_make_outputs_params)
     emit:
         alignments = run_gpx_make_outputs.out.alignments
         alignment_slices = run_gpx_make_outputs.out.alignment_slices
         exons = run_gpx_make_outputs.out.exons
         exons_slices = run_gpx_make_outputs.out.exons_slices
+}
+
+
+// Restrict SRA metadata to runs that passed strandedness QA (listed as
+// stranded or unstranded). rnaseq_collapse skips alignments whose run is
+// absent from its metadata, so suspect runs are excluded from the annotation.
+process filter_valid_run_metadata {
+    label 'single_cpu'
+    label 'small_mem'
+    input:
+        path metadata
+        path stranded_runs
+        path unstranded_runs
+    output:
+        path "valid_sra_metadata.dat"
+    script:
+    """
+    # Either run list may be absent when no run falls in that class.
+    cat ${stranded_runs} ${unstranded_runs} /dev/null > valid_runs.list
+    awk -F'\\t' 'FNR==NR { valid[\$1]=1; next } /^#/ { print; next } (\$1 in valid)' \\
+        valid_runs.list ${metadata} > valid_sra_metadata.dat
+    if ! grep -qv '^#' valid_sra_metadata.dat; then
+        echo "ERROR: No RNA-seq runs passed strandedness QA (all runs are suspect or have too few alignments); cannot proceed with RNA-seq evidence" >&2
+        exit 1
+    fi
+    """
+
+    stub:
+    """
+    touch valid_sra_metadata.dat
+    """
 }
 
 
@@ -38,7 +77,7 @@ process generate_jobs {
         val  params
     output:
         path "job.*"
-        env lines_per_file
+        env 'lines_per_file'
     script:
     """
     echo "${scaffold_list.join('\n')}" > scaffold_list.mft
@@ -49,6 +88,7 @@ process generate_jobs {
     rnaseq_collapse_create_jobs $params -nogenbank -lds2 ./genome_lds -scaffold-list scaffold_list.mft > jobs
     total_lines=\$(wc -l <jobs)
     (( lines_per_file = (total_lines + ${njobs} - 1) / ${njobs} ))
+    export lines_per_file
     split -l\$lines_per_file jobs job. -da 3
     """
 
@@ -59,6 +99,7 @@ process generate_jobs {
     done
     split -l1 jobs job. -da 3
     lines_per_file=1
+    export lines_per_file
     """
 }
 

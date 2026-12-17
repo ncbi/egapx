@@ -142,6 +142,9 @@ process final_asn {
     # take it from annotated_genome.asn
     echo "./output/annotated_genome.asn" > ./joint.mft
 
+    #adding annoted_genome.asn to list to convert
+    cp ./output/annotated_genome.asn ./output/scaf/${assembly_name}/annotated_genome.asn
+
     mkdir -p output/stats
     asn_stats -input-manifest ./joint.mft -o output/stats/feature_counts.txt -counts-xml-output output/stats/feature_counts.xml -stats-xml-output output/stats/feature_stats.xml -t -break-by assembly-unit -asn-cache tmp/asncache/ -gencoll-asn $gencoll_asn -genbank-mode -nogenbank
     rm -rf tmp

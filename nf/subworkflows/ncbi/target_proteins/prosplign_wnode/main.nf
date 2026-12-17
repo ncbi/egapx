@@ -7,7 +7,7 @@ include { merge_params } from '../../utilities'
 workflow prosplign_wnode {
     take:
         genome_asnb
-        proteins_asnb 
+        target_proteins_asnb 
         compartments
         max_intron  
         parameters
@@ -16,9 +16,9 @@ workflow prosplign_wnode {
         String prosplign_wnode_params = merge_params("", parameters, "prosplign_wnode")
         String gpx_qdump_params = merge_params("-unzip '*'", parameters, "gpx_qdump")
         
-        (jobs, lines_per_file) = gpx_qsubmit(genome_asnb, proteins_asnb, compartments, gpx_qsubmit_params)
+        (jobs, lines_per_file) = gpx_qsubmit(genome_asnb, target_proteins_asnb, compartments, gpx_qsubmit_params)
         jobs = jobs.flatten()
-        wnode_collected = run_prosplign_wnode(genome_asnb.collect(),  proteins_asnb.collect(), compartments.collect(), jobs, max_intron, lines_per_file.first(), prosplign_wnode_params).collect()
+        wnode_collected = run_prosplign_wnode(genome_asnb.collect(),  target_proteins_asnb.collect(), compartments.collect(), jobs, max_intron, lines_per_file.first(), prosplign_wnode_params).collect()
         prosplign = gpx_qdump(wnode_collected, gpx_qdump_params).collect()
     emit:
         prosplign_asn = prosplign
@@ -30,21 +30,22 @@ process gpx_qsubmit {
     label 'small_mem'
     input:
         path genome_asnb
-        path proteins_asnb
+        path target_proteins_asnb
         path compartments
         val params
     output:
         path "job.*"
-        env lines_per_file
+        env 'lines_per_file'
     script:
         njobs=task.ext.split_jobs
     """
     mkdir -p tmp/asncache
     auto_prime_cache.py -cache tmp/asncache/  -i ${genome_asnb} -oseq-ids spids -split-sequences
-    auto_prime_cache.py -cache tmp/asncache/ -i ${proteins_asnb} -oseq-ids spids2 -split-sequences
+    auto_prime_cache.py -cache tmp/asncache/ -i ${target_proteins_asnb} -oseq-ids spids2 -split-sequences
     gpx_qsubmit $params -asn $compartments -o jobs -nogenbank -asn-cache tmp/asncache/ 
     total_lines=\$(wc -l <jobs)
     (( lines_per_file = (total_lines + ${njobs} - 1) / ${njobs} ))
+    export lines_per_file
     echo total_lines=\$total_lines, lines_per_file=\$lines_per_file
     # split -l\$lines_per_file jobs job. -da 3
     # Use round robin to distribute jobs across nodes more evenly
@@ -64,6 +65,7 @@ process gpx_qsubmit {
     done
     split -nr/$njobs jobs job. -da 3
     lines_per_file=10
+    export lines_per_file
     """
 }
 
@@ -75,7 +77,7 @@ process run_prosplign_wnode {
     label 'med_mem'
     input:
         path genome_asnb
-        path proteins_asnb
+        path target_proteins_asnb
         path compartments
         path jobs
         val max_intron
@@ -89,7 +91,7 @@ process run_prosplign_wnode {
     mkdir -p tmp/interim
     mkdir -p tmp/asncache
     auto_prime_cache.py -cache tmp/asncache/ -i ${genome_asnb} -oseq-ids spids -split-sequences
-    auto_prime_cache.py -cache tmp/asncache/ -i ${proteins_asnb} -oseq-ids spids2 -split-sequences
+    auto_prime_cache.py -cache tmp/asncache/ -i ${target_proteins_asnb} -oseq-ids spids2 -split-sequences
     
     filename=\$(basename -- "$jobs")
     extension="\${filename##*.}"

@@ -7,12 +7,12 @@ include { merge_params } from '../../utilities'
 workflow proteins_by_taxid {
     take:
         genome_asn     //path: genome file
-        proteins_asn   //path: protein file
+        target_proteins_asn   //path: protein file
         tab_file       //path: alignment asn file from paf2asn
         parameters     // Map : extra parameter and parameter update
     main:
         String param = merge_params("", parameters, "products_by_taxid")
-        run_proteins_by_taxid(genome_asn, proteins_asn, tab_file, param)
+        run_proteins_by_taxid(genome_asn, target_proteins_asn, tab_file, param)
     emit:
         taxid_list = run_proteins_by_taxid.out.taxid_list
         id_files = run_proteins_by_taxid.out.id_files
@@ -25,7 +25,7 @@ process run_proteins_by_taxid{
     label 'small_mem'
     input:
         path genome, stageAs: 'indexed/genome.asnt'
-        path proteins,  stageAs: 'indexed/proteins.asnt'
+        path target_proteins,  stageAs: 'indexed/proteins.asnt'
         path tab_file
         val parameters
     output:

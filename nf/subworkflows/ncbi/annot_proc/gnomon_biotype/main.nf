@@ -9,7 +9,7 @@ workflow gnomon_biotype {
         splices_files
         denylist 
         gencoll_asn 
-        swiss_prot_asn
+        identify_proteins_asn
         lds2_source
         raw_blastp_hits
         name_cleanup_rules_file
@@ -17,7 +17,7 @@ workflow gnomon_biotype {
         parameters  // Map : extra parameter and parameter update
     main:
         def effective_params = merge_params("", parameters, 'gnomon_biotype')
-        run_gnomon_biotype(models_files, splices_files, denylist, gencoll_asn, swiss_prot_asn,  lds2_source, raw_blastp_hits, name_cleanup_rules_file, lineage_taxids, effective_params)
+        run_gnomon_biotype(models_files, splices_files, denylist, gencoll_asn, identify_proteins_asn,  lds2_source, raw_blastp_hits, name_cleanup_rules_file, lineage_taxids, effective_params)
     emit:
         biotypes = run_gnomon_biotype.out.biotypes
         prots_rpt = run_gnomon_biotype.out.prots_rpt
@@ -34,7 +34,7 @@ process run_gnomon_biotype {
         path splices_files 
         path denylist 
         path gencoll_asn 
-        path swiss_prot_asn
+        path identify_proteins_asn
         path lds2_source, stageAs: 'genome/*'
         path raw_blastp_hits
         path name_cleanup_rules_file, stageAs:'name_cleanup_rules_file.txt'
@@ -49,7 +49,7 @@ process run_gnomon_biotype {
     """
     mkdir -p output
     mkdir -p tmp/asncache/
-    prime_cache -cache tmp/asncache/ -ifmt asnb-seq-entry  -i $swiss_prot_asn -oseq-ids spids -split-sequences
+    prime_cache -cache tmp/asncache/ -ifmt asnb-seq-entry  -i $identify_proteins_asn -oseq-ids spids -split-sequences
     prime_cache -cache tmp/asncache/ -ifmt asnb-seq-entry  -i $models_files -oseq-ids gnids -split-sequences
     lds2_indexer -source genome/ -db tmp/LDS2
     echo "${raw_blastp_hits.join('\\n')}" > raw_blastp_hits.mft

@@ -4,13 +4,10 @@
 
 nextflow.enable.dsl=2
 
-params.import_prefix = "../../../../nf/subworkflows/ncbi/" // redirected during testing
-
-
-include { get_hmm_params} from "./${params.import_prefix}default/get_hmm_params/main"
-include { convert_summary_files} from "${params.import_prefix}default/convert_summary_files/main"
-include { convert_annotations } from "${params.import_prefix}default/convert_annotations/main"
-include { align_sort_sa } from "${params.import_prefix}default/align_sort_sa/main"
+include { get_hmm_params} from "./get_hmm_params/main"
+include { convert_summary_files} from "./convert_summary_files/main"
+include { convert_annotations } from "./convert_annotations/main"
+include { align_sort_sa } from "./align_sort_sa/main"
 
 //include { locus_track } from './locus_track/main'
 //include { locus_link } from './locus_link/main'

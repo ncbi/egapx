@@ -46,19 +46,20 @@ def Map<String, String> to_map(List<String> list )
 {
     def map = [:]
     def s = list.size()
-    def i = 0
-    while (i < s)
-    {
-        def elem = list.get(i)
-        i = i + 1
+    def skip_next = false
+    list.eachWithIndex { elem, i ->
+        if (skip_next) {
+            skip_next = false
+            return
+        }
         if (elem.size() > 0 && elem[0] == '-')
         {
-            if (i < s) {
-                def val = list.get(i)
+            if (i + 1 < s) {
+                def val = list.get(i + 1)
                 if ( val.size() > 0 && (val[0] != '-' || val.contains(' ')) )
                 {
                     map[elem] = val
-                    i = i + 1
+                    skip_next = true
                 } else {
                     map[elem] = ""
                 }
@@ -67,7 +68,7 @@ def Map<String, String> to_map(List<String> list )
             }
         } else {
             println("Error: parameter string not well formed, map ${map}, elem ${elem}, i ${i}, s ${s}")
-            return map
+            return
         }
     }
     return map

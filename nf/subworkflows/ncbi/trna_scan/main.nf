@@ -40,8 +40,8 @@ main:
     trnascan_results = trnascan_wnode(
         prime_cache.out.asn_cache,
         prime_cache.out.seqids,
-        batch_id=1..num_batches,
-        num_batches=num_batches
+        1..num_batches,
+        num_batches
     ) | collect
     
     trnascan_dump(prime_cache.out.asn_cache, trnascan_results)

@@ -18,17 +18,17 @@ def get_effective_params(parameters, max_intron, cpus) {
 workflow miniprot {
     take:
         fasta_genome_file  //path: genome fasta file
-        fasta_proteins_file  //path: protein fasta file
+        target_proteins_fasta  //path: protein fasta file
         max_intron          //int: max intron length
         parameters      // Map : extra parameter and parameter update
     main:
-        // println("Miniprot max intron: ${max_intron}")
-        def items_per_chunk = merge_params("-n 1000000000", parameters, "split_proteins").replaceFirst("-n ", "").toInteger()
+        println("Miniprot parameters ${parameters}")
+        items_per_chunk = merge_params("-n 1000000000", parameters, "split_proteins").replaceFirst("-n ", "").toInteger()
         def protein_chunks
         if (items_per_chunk == 1000000000) {
-            protein_chunks = fasta_proteins_file
+            protein_chunks = target_proteins_fasta
         } else {
-            protein_chunks = split_proteins(fasta_proteins_file, items_per_chunk)
+            protein_chunks = split_proteins(target_proteins_fasta, items_per_chunk)
         }
         run_miniprot(fasta_genome_file, protein_chunks.flatten(), max_intron, parameters)
 
@@ -41,7 +41,7 @@ process split_proteins {
     label 'single_cpu'
     label 'small_mem'
     input:
-        path fasta_proteins_file, stageAs: 'inputs/input_prots.faa*'
+        path target_proteins_fasta, stageAs: 'inputs/input_prots.faa*'
         val  items_per_chunk
     output:
         path 'output/*'
@@ -51,7 +51,7 @@ process split_proteins {
     import os
 
     os.makedirs("output", exist_ok=True)
-    with open("${fasta_proteins_file}", 'rt') as f:
+    with open("${target_proteins_fasta}", 'rt') as f:
         items = 0
         chunk = []
         nextfile = 1
@@ -87,23 +87,23 @@ process run_miniprot {
     label 'large_mem'
     input:
         path fasta_genome_file
-        path fasta_proteins_file
+        path target_proteins_fasta
         val max_intron
         val parameters
     output:
         path ('output/*.paf'), emit: 'miniprot_file'
 
     script:
-        def paf_name = fasta_proteins_file.baseName.toString() + ".paf"
+        def paf_name = target_proteins_fasta.baseName.toString() + ".paf"
         def effective_params = get_effective_params(parameters, max_intron, task.ext.threads)
         // println("Miniprot params: ${effective_params}")
     """
     mkdir -p output
-    miniprot ${effective_params}  ${fasta_genome_file} ${fasta_proteins_file} > output/${paf_name}
+    miniprot ${effective_params}  ${fasta_genome_file} ${target_proteins_fasta} > output/${paf_name}
     """
 
     stub:
-        def paf_name = fasta_proteins_file.baseName.toString() + ".paf"
+        def paf_name = target_proteins_fasta.baseName.toString() + ".paf"
         def effective_params = get_effective_params(parameters, max_intron, task.ext.threads)
         println("Miniprot params: ${effective_params}")
     """

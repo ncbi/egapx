@@ -31,9 +31,12 @@ See the EGAPx license [here](https://github.com/ncbi/egapx/blob/main/LICENSE).
 - [Prerequisites](#prerequisites)
 - [Installation and setup](#installation-and-setup)
 - [Input data format](#input-data-format)
+  - [Input genome](#input-genome)
+  - [Preparing RNA-seq data](#preparing-rna-seq-data)
   - [Running EGAPx with short RNA-seq reads](#running-egapx-with-short-rna-seq-reads)
   - [Running EGAPx with long RNA-seq reads](#running-egapx-with-long-rna-seq-reads)
   - [Protein aligner and protein evidence set selection](#protein-aligner-and-protein-evidence-set-selection)
+  - [Setting HMM parameters](#setting-hmm-parameters)
   - [Noncoding RNA feature prediction](#noncoding-rna-feature-prediction)
 - [Run EGAPx](#run-egapx)
   - [Executors, memory, and CPU configuration](#executors-memory-and-cpu-configuration)
@@ -104,10 +107,20 @@ Input to EGAPx is provided in YAML format
 - :warning: The assembled genome should be screened for contamination prior to running EGAPx. See the NCBI [Foreign Contamination Screen](https://github.com/ncbi/fcs) for a fast, user-friendly contamination screening tool. 
 - We recommend keeping organelle sequences in the genome FASTA to prevent inaccurate read mapping, but EGAPx does not support organelle annotation.
 
+### Preparing RNA-seq data
+[Back to Top](#Contents)
+
+RNA-seq data can be supplied from SRA accessions and/or from non-SRA data. When using both, you need to download SRA reads locally first.
+- Non-SRA data can be in FASTA/FASTQ format
+- Some special characters are allowed in the definition line, but shorter and simpler names are less likely to cause issues. Pipe characters `|` are known to cause issues.
+- You should avoid aggressively subsampling reads from runs. If using only short reads, splice isoforms require support within an individual run, so sparse sampling may hinder isoform detection.
+
+:warning: In previous EGAPx versions, prefixing reads with `>gnl|SRA|SRR*` was needed to bypass pipeline failures in some cases with non-SRA data. Adding this prefix should no longer be necessary. If you do use a `>gnl|SRA|SRR*` prefix, the read set name metadata field must be the `SRR*` identifier used. 
+
+
 ### Running EGAPx with short RNA-seq reads
 [Back to Top](#Contents)
 
-RNA-seq short reads data can be supplied from SRA accessions and/or from non-SRA data. When using both, you need to download SRA reads locally first.
 - NCBI SRA datasets can be specified as an array:
    ```
    short_reads:
@@ -122,7 +135,7 @@ RNA-seq short reads data can be supplied from SRA accessions and/or from non-SRA
 
   **Note:** Some SRA entrez queries can return a large number of SRA run ID's. To prevent EGAPx from using a large number of SRA runs, please run the query first at the [NCBI SRA page](https://www.ncbi.nlm.nih.gov/sra). If there are too many SRA runs, then select a few of them and list it in the input YAML file.
 
-- If you are using non-SRA reads, the recommended input formatting is a nested list of read set names and paths or a list of read set names and paths in a separate file. Reads from individual sequencing runs should be provided as separate files and never combined. For smaller RNA-seq datasets, you can follow the nested list format below. Here the filenames for the reads can be anything, but the set names for each set must be unique. 
+- If you are using non-SRA reads, the recommended input formatting is a nested list of read set names and paths or a list of read set names and paths in a separate file. Reads from paired-end files should not be combined into a single file. For smaller RNA-seq datasets, you can follow the nested list format below. Here the filenames for the reads can be anything, but the set names for each set must be unique. Set names are identifiers, not filesystem paths, even when a file or directory has the same name.
     ```
     short_reads:
      - - single_end_library_name1   # set name
@@ -207,6 +220,18 @@ By default, EGAPx uses `miniprot` to align protein sets to the genome. Optionall
       - 7240
     ```
 
+### Setting HMM parameters
+[Back to Top](#Contents)
+
+Species with pre-existing HMM parameters will be downloaded from NCBI [FTP](https://ftp.ncbi.nlm.nih.gov/genomes/TOOLS/EGAP/support_data/gnomon/2/hmm_parameters/) and used for the EGAPx run. For new species, EGAPx runs iterative HMM training using Chainer and Gnomon. The parameters file is included in EGAPx output: 
+```
+/path/to/out/GNOMON/taxid.params #taxid is the NCBI taxid for the target organism
+```
+Users wishing to skip training on subsequent EGAPx runs can specify the HMM in the input YAML with:
+```
+hmm: /path/to/taxid.params
+```
+
 ### Noncoding RNA feature prediction
 [Back to Top](#Contents)
 
@@ -277,7 +302,7 @@ EGAPx can be configured to run in [online](#online-mode) or [offline](#offline-m
 - EGAPx Nextflow processes are assigned labels with memory limits that should work for most annotations. Large genomes and/or large RNA-seq datasets may require editing the resource allocation for EGAPx. Adjustments you can try:
   ```
     withLabel: 'small_mem' { 
-        memory = 8.GB
+        memory = 8.GB --> change to 24.GB
     }
     withLabel: 'med_mem' {
         memory = 64.GB --> change to 128.GB 
@@ -390,7 +415,7 @@ The output directory contains several files:
 | `complete.proteins.faa`| Annotated protein products in FASTA format|
 |*Annotation statistics and quality reports:* |
 | `multiqc_report`| Directory containing MultiQC HTML report and contributing data|
-| `busco`| Directory containing BUSCO results|
+| `busco`| Directory containing BUSCO results, when BUSCO is enabled|
 | `stats`| Directory containing features statistics for the final annotation set|
 | `GNOMON`| Directory containing Gnomon annotation reports and `contam_rpt.tsv` contamination report|
 |*Logs and miscellaneous Outputs:* |
@@ -405,6 +430,16 @@ The output directory contains several files:
 | `run.timeline.html`| Nextflow rendered HTML timeline for all processes executed in the EGAPx pipeline|
 | `run.trace.txt`| Nextflow execution tracing file that contains information about each EGAPx process including runtime and CPU usage|
 | `run_params.yaml`| YAML file containing parameters used for the EGAPx run|
+| `original_input.yaml`| Unmodified copy of the input YAML supplied to the EGAPx launcher|
+| `command_line.txt`| Shell-quoted launcher command line, including interpreter options when available; original shell syntax before expansion cannot be recovered|
+| `environment.json`| Launcher runtime variables: `PATH`, `VIRTUAL_ENV`, and names starting with `PYTHON`, `CONDA`, `NXF`, or `EGAPX`; secret-looking values are redacted|
+| `python_environment.json`| Launcher Python executable, version, environment prefixes, module search paths, and installed package versions|
+
+These provenance files describe the latest launcher invocation using this output directory,
+including dry runs with an output directory. They are saved before read preparation.
+The Python snapshot is an inventory, not a copy of the virtual environment.
+The original input and command-line arguments are not redacted and may contain
+sensitive information; review them before sharing the output directory.
 
 ## Interpreting Output
 [Back to Top](#Contents)
@@ -480,6 +515,15 @@ This file contains summary statistics of transcript counts per gene, exon counts
 **BUSCO report** `busco/short_summary*.txt`
 
 [BUSCO](https://busco.ezlab.org/) is performed as part of an EGAPx run. The `taxid` parameter specified in the input YAML file is used to determine the appropriate BUSCO lineage. BUSCO is run in proteins mode on the longest isoform per gene.
+
+BUSCO runs by default. To skip BUSCO and its lineage downloads, add the following to the input YAML:
+
+```yaml
+tasks:
+  busco_enabled: false
+```
+
+When disabled, BUSCO results and the BUSCO section of the MultiQC report are not generated.
 
 You can search for a relevant taxonomic group of interest on [NCBI Datasets](https://www.ncbi.nlm.nih.gov/datasets/genome/) or other databases (e.g. [Genomes on a Tree](https://goat.genomehubs.org/), [A3Cat](https://a3cat.unil.ch/plots.html)) to find the expected BUSCO content for your organism. Low BUSCO scores could indicate issues with assembly quality. Low BUSCO scores may also occur in organisms that are divergent from the set of organisms used to construct the BUSCO models.
 
@@ -600,7 +644,7 @@ For example, if you're using RNA-seq from a different species, you can relax the
 ```
 tasks:
   rnaseq_collapse:
-    rnaseq_collapse: -high-identity 0.8
+    rnaseq_collapse: -exon-high-identity 0.8
   convert_from_bam:
     sam2asn: -filter 'pct_identity_gap >= 85'
   star_wnode:
@@ -665,10 +709,10 @@ Command:
 
 ```
 # Using Docker:
-alias prepare_submission='docker run --rm -i --volume="$PWD:$PWD" --workdir="$PWD" ncbi/egapx:1.0.1 prepare_submission'
+alias prepare_submission='docker run --rm -i --volume="$PWD:$PWD" --workdir="$PWD" ncbi/egapx:1.1.0 prepare_submission'
 
 # Using Singularity or Apptainer:
-alias prepare_submission='singularity exec --cleanenv --bind "$PWD:$PWD" --pwd "$PWD" docker://ncbi/egapx:1.0.1 prepare_submission'
+alias prepare_submission='singularity exec --cleanenv --bind "$PWD:$PWD" --pwd "$PWD" docker://ncbi/egapx:1.1.0 prepare_submission'
 
 # Invoke the app:
 prepare_submission --egapx-annotated-genome-asn annotated_genome.asn --submission-template-file template.sbt --bioproject-id PRJNA# --src-file source-table.txt --assembly-data-structured-comment-file genome.asm --linkage-evidence paired-ends --out-dir out

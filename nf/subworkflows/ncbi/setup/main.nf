@@ -170,12 +170,12 @@ process get_genome_info {
 
 workflow setup_proteins {
     take:
-        proteins
+        target_proteins
         filter_taxons
         additional_proteins
         parameters  // Map : extra parameter and parameter update
     main:
-        convert_proteins(proteins, true, filter_taxons, additional_proteins)
+        convert_proteins(target_proteins, true, filter_taxons, additional_proteins)
     emit:
         unpacked_proteins = convert_proteins.out.unpacked_proteins
         proteins_asn = convert_proteins.out.proteins_asn
@@ -267,72 +267,109 @@ process convert_proteins {
 workflow setup_long_reads {
     take:
         reads
-        srr_id
     main:
-        rename_fasta_ids(reads, srr_id)
+        index_reads(reads)
     emit:
-        renamed_reads = rename_fasta_ids.out
+        indexed_reads = index_reads.out
 }
 
 
-process rename_fasta_ids {
+// Convert reads to FASTA WITHOUT rewriting sequence IDs, and emit a
+// read_id -> run_id map so downstream binaries can resolve each aligned read to
+// its user-supplied run without embedding the run in the read header.
+process index_reads {
     label 'single_cpu'
     label 'small_mem'
     input:
         tuple val(sampleID), path(fastx, stageAs: "reads/*")
-        val  srr_id
     output:
         tuple val(sampleID), path('output/*'), emit: 'fasta_pair_list'
-        path 'run_metadata.dat', emit: 'metadata'
-        path 'run_id_map.tsv',   emit: 'id_map'
+        path 'run_counts.tsv',   emit: 'counts'
     script:
         // Normalize input to a list so single-end and paired-end are handled uniformly.
         def files = (fastx instanceof List) ? fastx : [fastx]
-        def srrFmt = String.format('SRR%08d', (srr_id as int))
 
         // Build one seqkit pipeline per mate file. Mate number comes from POSITION:
         // index 0 -> mate 1, index 1 -> mate 2. Both producers (fromFilePairs {1,2}
         // and fetch_sra_fasta's transpose) emit mate 1 first, mate 2 second.
-        // Output filenames preserve the mate marker so path('output/*') re-emits a
-        // list of the same arity, matching fetch_sra_fasta's contract.
-        def paired = files.size() > 1
+        // Output filenames are always <run>_<mate>.fasta (single-end -> _1) so
+        // split_fasta_files/minimap2_fasta mate parsing works for both. Headers untouched.
         def convert_cmds = files.withIndex().collect { f, idx ->
             def mate = idx + 1                                  // 1-based mate number
-            def base = f.getBaseName()
-            if (!base.endsWith(".fasta")) { base += ".fasta" }
-            def out_name = paired ? "${srrFmt}_${mate}.fasta" : "${srrFmt}.fasta"
-            // .{nr}.<mate> mirrors fasterq-dump's >gnl|SRA|\$ac.\$si.\$ri header,
-            // so mate identity is preserved in the renamed IDs (was hardcoded .1 before).
-            "seqkit fq2fa -j 7 '${f}' | seqkit replace -j 7 -w 0 -p '.*' -r 'gnl|SRA|${srrFmt}.{nr}.${mate}' > output/${out_name}"
+            def out_name = "${sampleID}_${mate}.fasta"
+            "seqkit fq2fa -j 7 '${f}' > output/${out_name}"
         }
         def convert_block = convert_cmds.join('\n    ')
-
-        // Metadata: paired vs unpaired, and total read/base counts across all mates.
-        def pairing = paired ? 'paired' : 'unpaired'
     """
     mkdir -p output
     ${convert_block}
 
+    # Real read/base totals across all mates, to patch the metadata placeholders.
     read_count=\$(grep -ch '^>' output/*.fasta | awk '{s+=\$1} END {print s+0}')
-    base_count=\$(grep -hv '^>' output/*.fasta | wc -c)
-    printf '%s\\tNA\\t${pairing}\\t%s\\t%s\\tNA\\tNA\\tNA\\tNA\\tNA\\tNA\\tSAMN_${srrFmt}\\t0\\tNA\\tNA\\t0\\tNA\\n' '${srrFmt}' "\$read_count" "\$base_count" > run_metadata.dat
-    printf '%s\\t%s\\n' '${srrFmt}' '${sampleID}' > run_id_map.tsv
+    base_count=\$(grep -hv '^>' output/*.fasta | tr -d '\\n' | wc -c)
+    printf '%s\\t%s\\t%s\\n' '${sampleID}' "\$read_count" "\$base_count" > run_counts.tsv
     """
     stub:
         def files = (fastx instanceof List) ? fastx : [fastx]
-        def srrFmt = String.format('SRR%08d', (srr_id as int))
-        def paired = files.size() > 1
         def touch_cmds = files.withIndex().collect { f, idx ->
             def mate = idx + 1
-            def out_name = paired ? "${srrFmt}_${mate}.fasta" : "${srrFmt}.fasta"
-            "echo '${srr_id}' > output/${out_name}"
+            def out_name = "${sampleID}_${mate}.fasta"
+            "echo '${sampleID}' > output/${out_name}"
         }
         def touch_block = touch_cmds.join('\n    ')
-        def pairing = paired ? 'paired' : 'unpaired'
     """
     mkdir -p output
     ${touch_block}
-    printf '%s\\tNA\\t${pairing}\\t0\\t0\\tNA\\tNA\\tNA\\tNA\\tNA\\tNA\\tSAMN_${srrFmt}\\t0\\tNA\\tNA\\t0\\tNA\\n' '${srrFmt}' > run_metadata.dat
-    printf '%s\\t%s\\n' '${srrFmt}' '${sampleID}' > run_id_map.tsv
+
+    printf '%s\\t0\\t0\\n' '${sampleID}' > run_counts.tsv
+    """
+}
+
+
+// Patch read/base counts (metadata columns 4 and 5) for local runs, keyed by run
+// name in column 1, using real totals from index_reads. SRA runs already carry
+// real counts and are left untouched.
+process patch_run_metadata {
+    label 'single_cpu'
+    label 'small_mem'
+    input:
+        path metadata
+        path run_counts
+    output:
+        path 'patched_sra_metadata.dat', emit: 'metadata'
+    script:
+    """
+    awk -F'\\t' 'BEGIN{OFS="\\t"}
+        FNR==NR { rc[\$1]=\$2; bc[\$1]=\$3; next }
+        /^#/ { print; next }
+        { if (\$1 in rc) { \$4=rc[\$1]; \$5=bc[\$1] } print }
+    ' ${run_counts} ${metadata} > patched_sra_metadata.dat
+    """
+    stub:
+    """
+    cp ${metadata} patched_sra_metadata.dat
+    """
+}
+
+
+// Real read/base totals per run for the metadata patch. Counts only (no
+// per-read map); runs stay single per BAM so the run is supplied as -run-id.
+process count_reads {
+    label 'single_cpu'
+    label 'small_mem'
+    input:
+        tuple val(sampleID), path(fastx, stageAs: "reads/*")
+    output:
+        path 'run_counts.tsv', emit: 'counts'
+    script:
+    """
+    # seqkit stats -T columns: file format type num_seqs sum_len ...
+    read_count=\$(seqkit stats -T reads/* | awk 'NR>1 {s+=\$4} END {print s+0}')
+    base_count=\$(seqkit stats -T reads/* | awk 'NR>1 {s+=\$5} END {print s+0}')
+    printf '%s\\t%s\\t%s\\n' '${sampleID}' "\$read_count" "\$base_count" > run_counts.tsv
+    """
+    stub:
+    """
+    printf '%s\\t0\\t0\\n' '${sampleID}' > run_counts.tsv
     """
 }

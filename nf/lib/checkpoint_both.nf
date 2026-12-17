@@ -1,70 +1,63 @@
 nextflow.enable.dsl=2
-import groovy.json.JsonOutput
-import groovy.json.JsonSlurper
-
-
-import groovyx.gpars.dataflow.DataflowReadChannel
-import groovyx.gpars.dataflow.DataflowVariable
-import groovyx.gpars.dataflow.DataflowQueue
-import groovyx.gpars.dataflow.DataflowBroadcast
 
 
 def to_json_safe(obj) {
-    switch (obj) {
-        case null:
-            return null
-        case Number:
-        case Boolean:
-        case CharSequence:
-            return obj
-        case java.nio.file.Path:
-            return [ __type__: 'path', value: obj.toString() ]
-        case File:
-            return [ __type__: 'path', value: obj.toString() ]
-        case Tuple:
-            return [ __type__: 'tuple', value: obj.toList().collect { to_json_safe(it) } ]
-        case Map:
-            return obj.collectEntries { k, v -> [ k.toString(), to_json_safe(v) ] }
-        case Iterable:
-            return obj.collect { to_json_safe(it) }
-        default:
-            return obj.toString()
+    if (obj == null) {
+        return null
     }
+    if (obj instanceof Number || obj instanceof Boolean || obj instanceof CharSequence) {
+        return obj
+    }
+    if (obj instanceof java.nio.file.Path || obj instanceof File) {
+        return [ __type__: 'path', value: obj.toString() ]
+    }
+    if (obj instanceof Tuple) {
+        return [ __type__: 'tuple', value: obj.toList().collect { to_json_safe(it) } ]
+    }
+    if (obj instanceof Map) {
+        return obj.collectEntries { k, v -> [ k.toString(), to_json_safe(v) ] }
+    }
+    if (obj instanceof Iterable) {
+        return obj.collect { to_json_safe(it) }
+    }
+    return obj.toString()
 }
 
 def from_json_safe(obj) {
-    switch (obj) {
-        case null:
-            return null
-        case Number:
-        case Boolean:
-        case CharSequence:
-            return obj
-        case Map:
-            if (obj.__type__ == 'path')
-                return java.nio.file.Paths.get(obj.value.toString())
-            if (obj.__type__ == 'tuple')
-                return tuple(*((obj.value as List).collect { from_json_safe(it) }))
-            return obj.collectEntries { k, v -> [ k, from_json_safe(v) ] }
-        case List:
-            return obj.collect { from_json_safe(it) }
-        default:
-            return obj
+    if (obj == null) {
+        return null
     }
+    if (obj instanceof Number || obj instanceof Boolean || obj instanceof CharSequence) {
+        return obj
+    }
+    if (obj instanceof Map) {
+        if (obj.__type__ == 'path') {
+            return java.nio.file.Paths.get(obj.value.toString())
+        }
+        if (obj.__type__ == 'tuple') {
+            def restored = (obj.value as List).collect { from_json_safe(it) }
+            return tuple(restored.toArray())
+        }
+        return obj.collectEntries { k, v -> [ k, from_json_safe(v) ] }
+    }
+    if (obj instanceof List) {
+        return obj.collect { from_json_safe(it) }
+    }
+    return obj
 }
 
 
 boolean is_dataflow(obj) {
-    obj instanceof DataflowReadChannel ||
-    obj instanceof DataflowVariable   ||
-    obj instanceof DataflowQueue      ||
-    obj instanceof DataflowBroadcast
+    obj instanceof groovyx.gpars.dataflow.DataflowReadChannel ||
+    obj instanceof groovyx.gpars.dataflow.DataflowVariable   ||
+    obj instanceof groovyx.gpars.dataflow.DataflowQueue      ||
+    obj instanceof groovyx.gpars.dataflow.DataflowBroadcast
 }
 
 def infer_channel_kind(obj) {
     //println("ick: ${obj} : ${obj.getClass()}")
     if (obj == null) return 'none'                 
-    if (obj instanceof DataflowVariable) {
+    if (obj instanceof groovyx.gpars.dataflow.DataflowVariable) {
         //println("is dataflow variable, bound=${obj.isBound()}, length ${obj.metaClass}")
         return 'value'
     }
@@ -83,11 +76,45 @@ def to_channel(obj) {
     return channel.of(obj)                                   // treat as scalar
 }
 
+def checkpoint_is_numeric_key(key) {
+    (key instanceof Number) || (key instanceof CharSequence && (key ==~ /^\d+$/))
+}
+
+def checkpoint_is_same_channel(a, b) {
+    a?.is(b) || a == b
+}
+
+def checkpoint_normalize_out(outObj) {
+    if (outObj instanceof nextflow.script.ChannelOut) {
+        Map m = new LinkedHashMap()
+        if (outObj.channels) {
+            m.putAll(outObj.channels as Map)
+        }
+        outObj.target?.eachWithIndex { ch, i ->
+            String posKey = i.toString()
+            boolean duplicate = m.any { namedKey, namedCh ->
+                !checkpoint_is_numeric_key(namedKey) && checkpoint_is_same_channel(namedCh, ch)
+            }
+            if (!duplicate) {
+                m[posKey] = ch
+            }
+        }
+        return m
+    }
+    if (outObj instanceof Map) {
+        return outObj
+    }
+    if (outObj instanceof ArrayList) {
+        return checkpoint_normalize_out(outObj[0])
+    }
+    throw new IllegalArgumentException("Expected ChannelOut or Map; got ${outObj?.getClass()}")
+}
+
 /* ----------------------  SAVE PROCESS  ---------------------- */
 
 process CHECKPOINT_SAVE {
-    publishDir "${dir}", pattern: "*.json"
-    
+    publishDir({ dir }, pattern: "*.json", mode: 'copy')
+
     input:
     tuple val(name), val(json_text)
     val name_arg
@@ -109,15 +136,16 @@ process CHECKPOINT_SAVE {
 /* ----------------------  WORKFLOW: checkpoint_save  ---------------------- */
 
 workflow checkpoint_save {
-    take: wf_out
-    take: chpt_args
+    take:
+    wf_out
+    chpt_args
 
     main:
     def returned_file = null
     if (!chpt_args.enabled) {
         returned_file = null   
     } else {
-        Map norm = Checkpoint.normalizeOut(wf_out)
+        Map norm = checkpoint_normalize_out(wf_out)
         def orig_keys = norm.keySet() as List
 
         def static_rows = []
@@ -135,7 +163,7 @@ workflow checkpoint_save {
                 return
             }
             // Bound value channels are safe to read directly
-            if (v instanceof DataflowVariable && v.isBound()) {
+            if (v instanceof groovyx.gpars.dataflow.DataflowVariable && v.isBound()) {
                 
                 //    println("${v}, ${v.getClass()}")
                 //    println("decl: ${v.declaredClass.declaredMethods}")
@@ -184,31 +212,24 @@ workflow checkpoint_save {
                 def seen = e.seen
                 def items = e.items
 
-                switch (kind) {
-                    case 'none':
-                        channels_obj[k] = [kind: 'none', seen: seen]
-                        break
-
-                    case 'value':
-                        // Preserve value semantics, including null value
-                        def value = seen ? (items.size() == 1 ? items[0] : items) : null
-                        channels_obj[k] = [kind: 'value', seen: seen, value: value]
-                        break
-
-                    case 'queue':
-                        // No emissions observed => true empty channel
-                        if (!seen) {
-                            channels_obj[k] = [kind: 'empty', seen: seen]
-                        } else {
-                            channels_obj[k] = [kind: 'queue', seen: seen, items: items]
-                        }
-                        break
-
-                    default:
-                        throw new IllegalStateException("Unsupported channel kind '${kind}' for key '${k}'")
+                if (kind == 'none') {
+                    channels_obj[k] = [kind: 'none', seen: seen]
+                } else if (kind == 'value') {
+                    // Preserve value semantics, including null value
+                    def value = seen ? (items.size() == 1 ? items[0] : items) : null
+                    channels_obj[k] = [kind: 'value', seen: seen, value: value]
+                } else if (kind == 'queue') {
+                    // No emissions observed => true empty channel
+                    if (!seen) {
+                        channels_obj[k] = [kind: 'empty', seen: seen]
+                    } else {
+                        channels_obj[k] = [kind: 'queue', seen: seen, items: items]
+                    }
+                } else {
+                    throw new IllegalStateException("Unsupported channel kind '${kind}' for key '${k}'")
                 }
             }
-            def json_text = JsonOutput.prettyPrint(JsonOutput.toJson([
+            def json_text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
                 name: chpt_args.name,
                 channels: channels_obj,
                 dir : chpt_args.dir
@@ -249,21 +270,25 @@ def reconstruct_channel(payload) {
 }
 */
 def reconstruct_channel(payload) {
-    switch (payload.kind) {
-        case "empty":
-            return channel.empty()
-        case "queue":
-            return payload.items.size() == 1 ? channel.of(payload.items[0]) : channel.from(payload.items)
-        case "value":
-            if(!payload.seen) return channel.empty()
-            return channel.value(payload.value)
-        case "scalar":
-            return payload.value // not a channel, just a value
-        case "none":
-            return null
-        default:
-            throw new IllegalArgumentException("Unknown channel kind: ${payload.kind}")
+    if (payload.kind == 'empty') {
+        return channel.empty()
     }
+    if (payload.kind == 'queue') {
+        return payload.items.size() == 1 ? channel.of(payload.items[0]) : channel.from(payload.items)
+    }
+    if (payload.kind == 'value') {
+        if (!payload.seen) {
+            return channel.empty()
+        }
+        return channel.value(payload.value)
+    }
+    if (payload.kind == 'scalar') {
+        return payload.value // not a channel, just a value
+    }
+    if (payload.kind == 'none') {
+        return null
+    }
+    throw new IllegalArgumentException("Unknown channel kind: ${payload.kind}")
 }
 
 def infer_legacy_kind(vals) {
@@ -284,7 +309,7 @@ def checkpoint_load_structure(chpt_args) {
     def pattern = "${chpt_args.dir}/${chpt_args.name}.json"
    
     if (file(pattern).exists()) {
-        def parsed = new JsonSlurper().parseText(file(pattern).text)
+        def parsed = new groovy.json.JsonSlurper().parseText(file(pattern).text)
         def root = parsed.channels 
         if (!(root instanceof Map)) {
             throw new IllegalStateException("Invalid checkpoint: missing channels map in ${pattern}")

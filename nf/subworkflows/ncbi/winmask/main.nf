@@ -2,13 +2,11 @@
 
 nextflow.enable.dsl=2
 
-params.import_prefix = "../../../../nf/subworkflows/ncbi/" // redirected during testing
-
-include { winmask_wnode } from "./${params.import_prefix}winmask/winmask_wnode/main"
-include { make_winmask_stats } from "./${params.import_prefix}winmask/make_winmask_stats/main"
-include { prepare_masks } from "./${params.import_prefix}winmask/prepare_masks/main"
-include { gc_makeblastdb } from "./${params.import_prefix}winmask/gc_makeblastdb/main"
-include { mask_assm_stats } from "./${params.import_prefix}winmask/mask_assm_stats/main"
+include { winmask_wnode } from "./winmask_wnode/main"
+include { make_winmask_stats } from "./make_winmask_stats/main"
+include { prepare_masks } from "./prepare_masks/main"
+include { gc_makeblastdb } from "./gc_makeblastdb/main"
+include { mask_assm_stats } from "./mask_assm_stats/main"
 
 include { checkpoint_save; checkpoint_load_channels; CHECKPOINT_LOAD_JSON} from "./../../../../nf/lib/checkpoint_both"
 

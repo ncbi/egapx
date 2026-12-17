@@ -9,7 +9,7 @@ include { align_as_tabular_sa as align_as_tabular_sa_filtered } from '../align_a
 workflow prot_align_stats {
     take:
         genome_asn                      // path: genome asn file, needed to tabulate best_aligned_prot_asn/filtered_protein_alignments_asn
-        proteins_asn                    // path: proteins asn file, needed to tabulate best_aligned_prot_asn/filtered_protein_alignments_asn
+        target_proteins_asn                    // path: proteins asn file, needed to tabulate best_aligned_prot_asn/filtered_protein_alignments_asn
         align_tab
         assembly_taxid_list
         proteins_accessions_list
@@ -21,9 +21,9 @@ workflow prot_align_stats {
         tabular_conversion_params        // Map : extra parameter and parameter update for the asn-to-tabular conversion
         parameters  // Map : extra parameter and parameter update
     main:
-        align_as_tabular_sa_best(genome_asn, proteins_asn, best_aligned_prot_asn, tabular_conversion_params)
+        align_as_tabular_sa_best(genome_asn, target_proteins_asn, best_aligned_prot_asn, tabular_conversion_params)
         def best_aligned_prot_tab = align_as_tabular_sa_best.out.align_tab
-        align_as_tabular_sa_filtered(genome_asn, proteins_asn, filtered_protein_alignments_asn, tabular_conversion_params)
+        align_as_tabular_sa_filtered(genome_asn, target_proteins_asn, filtered_protein_alignments_asn, tabular_conversion_params)
         def filtered_protein_alignments_tab = align_as_tabular_sa_filtered.out.align_tab
 
         String stats_params =  merge_params("", parameters, 'prot_align_stats')
@@ -39,7 +39,7 @@ process run_prot_align_stats {
     label 'small_mem'
     input:
         path gencoll_asn
-        path proteins_asn
+        path target_proteins_asn
         path prosplign_aligns
         path aligns_to_gnomon
         path bags
@@ -50,7 +50,7 @@ process run_prot_align_stats {
     script:
     """
     mkdir -p tmp/asncache
-    auto_prime_cache.py -cache tmp/asncache/ -i ${proteins_asn} -oseq-ids spids2 -split-sequences
+    auto_prime_cache.py -cache tmp/asncache/ -i ${target_proteins_asn} -oseq-ids spids2 -split-sequences
     echo "${aligns_to_gnomon.join('\n')}" > ./aligns_to_gnomon.mft
     echo "${prosplign_aligns.join('\n')}" > ./prosplign_aligns.mft        
     echo "${bags.join('\n')}" > ./bag_sources.mft
@@ -226,7 +226,7 @@ process run_prot_align_stats {
     root = ET.Element("ProteinAlignStats")
     assAcc = ET.SubElement(root, "AssemblyStats", accession="$annotation_name_prefix")
         
-    for key, value in combined_data.items():
+    for key, value in sorted(combined_data.items(), key=lambda item: item[1]['species name']):
         acc_prefix = key[0]
         taxid = key[1]
         percent_aligned = value['percent aligned']

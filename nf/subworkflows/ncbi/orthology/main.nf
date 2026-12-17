@@ -4,13 +4,11 @@
 
 nextflow.enable.dsl=2
 
-params.import_prefix = "../../../../nf/subworkflows/ncbi/" // redirected during testing
-
-include { extract_products_from_models } from "${params.import_prefix}orthology/extract_products_from_models/main"
-include { find_orthologs;} from "${params.import_prefix}orthology/find_orthologs/main"
+include { extract_products_from_models } from "./extract_products_from_models/main"
+include { find_orthologs;} from "./find_orthologs/main"
 include { fetch_ortholog_references; } from "./find_orthologs/main"
-include { diamond_orthology } from "${params.import_prefix}orthology/diamond_orthology/main"
-include { setup_ext_genome; setup_ext_proteins } from './../setup/main'
+include { diamond_orthology } from "./diamond_orthology/main"
+include { setup_ext_genome; setup_ext_proteins } from '../setup/main'
 include { get_swiss_prot_ids as get_prot_ref_ids } from '../shared/diamond/main'
 
 params.intermediate = false

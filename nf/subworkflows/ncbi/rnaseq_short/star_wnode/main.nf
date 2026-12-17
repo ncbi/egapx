@@ -40,21 +40,17 @@ process run_star {
     output:
         path "*-Aligned.out.Sorted.bam", emit: 'align'
         path "*-Aligned.out.Sorted.bam.csi", emit: 'align_index'
+        tuple val(sampleID), path("*-Aligned.out.Sorted.bam"), path("*-Aligned.out.Sorted.bam.csi"), emit: 'bam_with_index'
         path "STAR_C_logs/*", emit: 'star_logs'
         // path "per_run_counts.txt", emit: 'per_run_counts'
     script:
         def assembly=genome_file.baseName.toString().replaceFirst(/\.(fa(sta)?|asn[bt]?)$/, "")
-        seqkit_cmd = ""
-        if ( fasta_rna_file[0] && fasta_rna_file[1] ) {
-            query_str = "${fasta_rna_file[0]},${fasta_rna_file[1]}"
-            seqkit_cmd = "echo ${fasta_rna_file[0]}; zstdcat ${fasta_rna_file[0]} | seqkit stats\necho ${fasta_rna_file[1]}; zstdcat ${fasta_rna_file[1]} | seqkit stats"
-        } else {
-            query_str = fasta_rna_file[0]
-            seqkit_cmd = "echo ${fasta_rna_file[0]}; zstdcat ${fasta_rna_file[0]} | seqkit stats"
-        }
+        def read_files = fasta_rna_file instanceof java.nio.file.Path ? [fasta_rna_file] : fasta_rna_file.toList()
+        query_str = read_files.join(',')
+        seqkit_cmd = read_files.collect { "echo ${it}; zstdcat ${it} | seqkit stats" }.join('\n')
 
         // For some executors (e.g. SGE) the task.cpus is not set correctly, they allocate correct number of threads through clusterOptions.
-        // We use ext.cpus to pass the number of cpus here and use clusterOptions to allocate large enough instance
+        // We use ext.threads to pass the number of cpus here and use clusterOptions to allocate large enough instance
         def effective_params = get_effective_params(parameters, max_intron, task.ext.threads)
         if (params.verbose) {
             println("Effective STAR parameters: $effective_params")
@@ -79,7 +75,9 @@ process run_star {
     seqkit=\$(which seqkit)
     ${seqkit_cmd}
 
-    star_wnode ${effective_params} -input-jobs jobfile -genome-sequences-manifest seqid_list.mft -seqkit-executable \$seqkit -fastq-executable \$fastq  -samtools-executable \$samtools -star-executable \$star -output-dir . -work-area wrkarea -O out -lds2 genome/lds2.db
+    # -run-id makes the ZR:Z: tag (-tag-run) and the output BAM name follow
+    # the pipeline run name (sampleID) rather than the read file names.
+    star_wnode ${effective_params} -run-id '${sampleID}' -input-jobs jobfile -genome-sequences-manifest seqid_list.mft -seqkit-executable \$seqkit -fastq-executable \$fastq  -samtools-executable \$samtools -star-executable \$star -output-dir . -work-area wrkarea -O out -lds2 genome/lds2.db
 
     # re-header BAM, dropping @PG and @CO lines containing non-deterministic elements.
     for bam in *.bam; do
@@ -116,6 +114,48 @@ process run_star {
 }
 
 
+process merge_star_bam_chunks {
+    label 'large_disk'
+    label 'single_cpu'
+    label 'small_mem'
+    input:
+        tuple val(sampleID), val(bam_name), path(bams, stageAs: 'chunk??.bam')
+    output:
+        tuple val(sampleID), path("${bam_name}"), path("${bam_name}.csi"), emit: 'bam_with_index'
+    script:
+    """
+    samtools merge --no-PG "${bam_name}" ${bams.join(' ')}
+    samtools index -c "${bam_name}"
+    """
+    stub:
+    """
+    touch "${bam_name}" "${bam_name}.csi"
+    """
+}
+
+
+workflow consolidate_star_bams {
+    take:
+        bam_with_index // channel: (run, BAM, BAM index)
+    main:
+        // Strandedness and binning consume one BAM per run.
+        def grouped = bam_with_index.groupTuple()
+        def single = grouped.filter { run, bams, indexes -> bams.size() == 1 }
+            .map { run, bams, indexes -> tuple(run, bams[0], indexes[0]) }
+        def chunks = grouped.filter { run, bams, indexes -> bams.size() > 1 }
+            .map { run, bams, indexes ->
+                def bam_name = bams[0].name
+                if (bams.any { it.name != bam_name }) {
+                    throw new IllegalArgumentException("STAR BAM names differ for run ${run}: ${bams*.name}")
+                }
+                tuple(run, bam_name, bams.sort(false) { it.toString() })
+            }
+        merge_star_bam_chunks(chunks)
+    emit:
+        bam_with_index = single.mix(merge_star_bam_chunks.out.bam_with_index)
+}
+
+
 workflow star_wnode {
     take: 
         seqid_list  // path:  list of seq ids in the index (SEQID_LIST)
@@ -126,8 +166,10 @@ workflow star_wnode {
         parameters  // Map : extra parameter and parameter update
     main:
         run_star(seqid_list, reads, genome_file, star_index, max_intron, parameters)
+        consolidate_star_bams(run_star.out.bam_with_index)
+        def run_bams = consolidate_star_bams.out.bam_with_index
     emit:
-        align = run_star.out.align
-        align_index = run_star.out.align_index
+        align = run_bams.map { run, bam, index -> bam }
+        align_index = run_bams.map { run, bam, index -> index }
         star_logs = run_star.out.star_logs
 }

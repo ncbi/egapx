@@ -3,24 +3,23 @@ nextflow.enable.dsl=2
 
 include { merge_params } from '../../utilities'
 
-bdb_dir = "blast__db"
-shrd_mft_name="blastdb.mft"    // this must be shared with gc_makeblastdb
-mft_name = "$bdb_dir/$shrd_mft_name"
-
 workflow tblastn_align {
     take:
         genome_asn
-        proteins_asn
+        target_proteins_asn
         blastdb
         parameters
     main:
+        def bdb_dir = "blast__db"
+        def shrd_mft_name = "blastdb.mft"    // this must be shared with gc_makeblastdb
+        def mft_name = "${bdb_dir}/${shrd_mft_name}"
         String gpx_qsubmit_params = merge_params("", parameters, "gpx_qsubmit")
         String tblastn_wnodeparams = merge_params("", parameters, "tblastn_wnode")
         String gpx_make_outputs_params = merge_params("-unzip '*'", parameters, "gpx_make_outputs")
         
-        (jobs, lines_per_file) = gpx_qsubmit(genome_asn, proteins_asn, blastdb, gpx_qsubmit_params)
+        (jobs, lines_per_file) = gpx_qsubmit(genome_asn, target_proteins_asn, blastdb, bdb_dir, mft_name, gpx_qsubmit_params)
         jobs = jobs.flatten()
-        wnode_collected = run_tblastn_wnode(genome_asn.collect(), proteins_asn.collect(),  blastdb.collect(), jobs, lines_per_file, tblastn_wnodeparams).collect()
+        wnode_collected = run_tblastn_wnode(genome_asn.collect(), target_proteins_asn.collect(), blastdb.collect(), bdb_dir, jobs, lines_per_file, tblastn_wnodeparams).collect()
         blast_asn = gpx_make_outputs(wnode_collected, gpx_make_outputs_params).collect()
     emit:
         blast_asn = blast_asn
@@ -32,17 +31,19 @@ process gpx_qsubmit {
     label 'small_mem'
     input:
         path genome_asn
-        path proteins_asn
-        path blastdb, stageAs: bdb_dir+"/*"
+        path target_proteins_asn
+        path blastdb, stageAs: "blast__db/*"
+        val bdb_dir
+        val mft_name
         val params
     output:
         path "job.*"
-        env lines_per_file
+        env 'lines_per_file'
     script:
         njobs=task.ext.split_jobs
     """
     mkdir -p tmp/asncache
-    auto_prime_cache.py -cache tmp/asncache/ -i ${proteins_asn} -oseq-ids ./prot_ids -split-sequences
+    auto_prime_cache.py -cache tmp/asncache/ -i ${target_proteins_asn} -oseq-ids ./prot_ids -split-sequences
 
     # NB: Use db alias file, *.nal without extension to set the database. 
     # Use -db instead of -db-manifest, the latter generates absolute paths 
@@ -55,6 +56,7 @@ process gpx_qsubmit {
      
     total_lines=\$(wc -l <jobs)
     (( lines_per_file = (total_lines + ${njobs} - 1) / ${njobs} ))
+    export lines_per_file
     echo total_lines=\$total_lines, lines_per_file=\$lines_per_file
     # split -l\$lines_per_file jobs job. -da 3
     # Use round robin to distribute jobs across nodes more evenly
@@ -74,6 +76,7 @@ process gpx_qsubmit {
     done
     split -nr/$njobs jobs job. -da 3
     lines_per_file=10
+    export lines_per_file
     """
 }
 
@@ -84,8 +87,9 @@ process run_tblastn_wnode {  //TODO wnode
     label 'med_mem'
     input:
         path genome_asn
-        path proteins_asn
-        path blastdb, stageAs: bdb_dir+"/*"
+        path target_proteins_asn
+        path blastdb, stageAs: "blast__db/*"
+        val bdb_dir
         path jobs
         val lines_per_file
         val parameters
@@ -97,7 +101,7 @@ process run_tblastn_wnode {  //TODO wnode
     mkdir -p tmp/asncache
 
     auto_prime_cache.py -cache tmp/asncache/ -i ${genome_asn} -oseq-ids spids -split-sequences
-    auto_prime_cache.py -cache tmp/asncache/ -i ${proteins_asn} -oseq-ids spids2 -split-sequences
+    auto_prime_cache.py -cache tmp/asncache/ -i ${target_proteins_asn} -oseq-ids spids2 -split-sequences
     filename=\$(basename -- "$jobs")
     extension="\${filename##*.}"
     (( start_job_id = ((10#\$extension) * $lines_per_file) + 1 ))

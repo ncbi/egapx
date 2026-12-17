@@ -4,10 +4,7 @@
 
 nextflow.enable.dsl=2
 
-params.import_prefix = "../../../../nf/subworkflows/ncbi/" // redirected during testing
-
-include { multiqc } from "./${params.import_prefix}report/multiqc/main"
-
+include { multiqc } from "./multiqc/main"
 
 
 workflow report_plane {

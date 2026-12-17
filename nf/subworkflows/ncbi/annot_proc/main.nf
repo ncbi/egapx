@@ -4,16 +4,15 @@
 
 nextflow.enable.dsl=2
 
-params.import_prefix = "../../../../nf/subworkflows/ncbi/" // redirected during testing
 
-include { gnomon_biotype } from "${params.import_prefix}annot_proc/gnomon_biotype/main"
+include { gnomon_biotype } from "./gnomon_biotype/main"
 include { orthology_plane } from "../orthology/main"
-include { locus_track } from "${params.import_prefix}annot_proc/locus_track/main"
-include { locus_link } from "${params.import_prefix}annot_proc/locus_link/main"
-include { annot_builder } from "${params.import_prefix}annot_proc/annot_builder/main"
-include { final_asn_markup } from "${params.import_prefix}annot_proc/final_asn_markup/main"
-include { generate_fasta_from_annots } from "${params.import_prefix}annot_proc/fasta_from_annots/main"
-include { annotwriter } from "${params.import_prefix}annot_proc/annotwriter/main"
+include { locus_track } from "./locus_track/main"
+include { locus_link } from "./locus_link/main"
+include { annot_builder } from "./annot_builder/main"
+include { final_asn_markup } from "./final_asn_markup/main"
+include { generate_fasta_from_annots } from "./fasta_from_annots/main"
+include { annotwriter } from "./annotwriter/main"
 
 
 params.intermediate = false
@@ -63,14 +62,14 @@ workflow annot_proc_plane {
         ortho_files      /// ortho reference input files
         alignments
         best_naming_hits
-        swiss_prot_asn
+        identify_proteins_asn
         prot_denylist
         splices_files
         task_params     // task parameters for every task
     main:
         // Post GNOMON
         // might come its own plane     
-        gnomon_biotype(gnomon_models, splices_files,  prot_denylist, gencoll_asn, swiss_prot_asn, [], alignments, name_cleanup_rules_file, lineage_taxids, task_params.get('gnomon_biotype', [:]))
+        gnomon_biotype(gnomon_models, splices_files,  prot_denylist, gencoll_asn, identify_proteins_asn, [], alignments, name_cleanup_rules_file, lineage_taxids, task_params.get('gnomon_biotype', [:]))
 
         annot_builder(gencoll_asn, genome_asn, gnomon_models, cmsearch_models, trnascan_models, task_params.get('annot_builder', [:]))
         def accept_ftable_file = annot_builder.out.accept_ftable_annot
@@ -83,11 +82,11 @@ workflow annot_proc_plane {
 
 
         ///def lxr_data = []
-        locus_track(accept_ftable_file, gencoll_asn, lxr_data, task_params.get('locus_track', [:]) )
+        locus_track(accept_ftable_file, gencoll_asn, genome_asn, lxr_data, task_params.get('locus_track', [:]) )
         
         locus_link(/*best_refseq_prot_hit  -- best protein hits from refseq plane*/ [], orthologs, accept_ftable_file, 
-                gencoll_asn, gnomon_models, best_naming_hits , locus_track.out.track_rpt, /*comparisons*/ [],  /*curr_prev_compare*/ [], 
-                gnomon_biotype.out.biotypes, lxr_data, lineage_taxids, name_cleanup_rules_file, swiss_prot_asn, name_from_ortholog,  task_params.get('locus_link', [:]))
+                gencoll_asn, genome_asn, gnomon_models, best_naming_hits , locus_track.out.track_rpt, /*comparisons*/ [],  /*curr_prev_compare*/ [], 
+                gnomon_biotype.out.biotypes, lxr_data, lineage_taxids, name_cleanup_rules_file, identify_proteins_asn, name_from_ortholog,  task_params.get('locus_link', [:]))
 
         // Replace spaces with underscores in assembly name
         def assembly_name = annotation_name_prefix.replaceAll(' ', '_')
