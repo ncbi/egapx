@@ -3473,7 +3473,7 @@ def main(argv):
         nf_cmd += ["--git.branch", subprocess.check_output(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], text=True).strip()]
 
     #egapx_version =  get_software_version()
-    egapx_version = "1.0.1"
+    egapx_version = "1.1.0"
     nf_cmd += ["--egapx_version", egapx_version]
     # Write params file
     if output:
